@@ -53,7 +53,7 @@ export async function runStdioMode(
   if (providers.some((p) => p.type === 'stdio')) {
     throw new Error(
       'Cannot use approval provider "stdio" in stdio mode — both the MCP transport and approval ' +
-        'provider would read from stdin. Use "dashboard", "macos", "telegram", "slack", "webhook", or "openclaw" instead.'
+        'provider would read from stdin. Use "dashboard", "macos", "telegram", "discord", "slack", "webhook", or "openclaw" instead.'
     );
   }
 

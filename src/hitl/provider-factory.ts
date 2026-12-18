@@ -3,6 +3,7 @@ import type { HitlProviderConfig } from '../config/schema.js';
 import { CompositeHitlProvider } from './providers/composite.js';
 import { StdioHitlProvider } from './providers/stdio.js';
 import { TelegramHitlProvider } from './providers/telegram.js';
+import { DiscordHitlProvider } from './providers/discord.js';
 import { OpenClawHitlProvider } from './providers/openclaw.js';
 import { SlackHitlProvider } from './providers/slack.js';
 import { WebhookHitlProvider } from './providers/webhook.js';
@@ -45,6 +46,11 @@ function createSingleProvider(
     case 'telegram':
       return new TelegramHitlProvider(
         { bot_token: cfg.bot_token, chat_id: cfg.chat_id },
+        approvalApi
+      );
+    case 'discord':
+      return new DiscordHitlProvider(
+        { bot_token: cfg.bot_token, approver_ids: cfg.approver_ids },
         approvalApi
       );
     case 'openclaw':

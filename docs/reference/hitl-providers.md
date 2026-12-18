@@ -112,6 +112,44 @@ approvals:
   batch_window_ms: 10000
 ```
 
+## Discord bot
+
+Sends each approval request as a direct message from your Discord bot to every user in
+`approver_ids`, with **Approve** and **Deny** buttons. Only those users can decide: a press from
+anyone else gets "Not allowed." and is logged as a warning. The bot connects out to Discord's
+gateway, so Airlock needs no public URL or interactions endpoint.
+
+```yaml
+approvals:
+  provider:
+    type: discord
+    bot_token: ${DISCORD_APPROVALS_BOT_TOKEN}
+    approver_ids:
+      - '123456789012345678' # your Discord user id (Developer Mode > Copy User ID)
+  timeout_ms: 300000
+```
+
+Setup:
+
+1. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications),
+   add a bot, and copy its token. The bot needs no privileged intents.
+2. Invite it to a server you share with each approver, so it can open a DM with them.
+   Approvers must allow direct messages from that server's members.
+3. List each approver's numeric user id in `approver_ids`.
+
+Each message shows the agent, tool, tier, expiry and the full arguments as JSON. Arguments too
+long for a Discord embed are attached as `arguments.json`, with the start shown inline. The text
+is rendered inert: no message the bot sends can ping anyone (`allowed_mentions` is empty),
+arguments sit in a code block that their contents cannot close, and invisible or
+direction-changing characters are shown as `\uXXXX` escapes. The approval code is never sent to
+Discord; buttons carry the request id.
+
+If Discord is unreachable, Airlock keeps serving: login is retried with backoff (5 seconds,
+doubling to 5 minutes), requests stay pending for your other providers, and requests still
+pending when the bot connects are sent then. A press on a request that was already decided
+replies "This request is no longer pending." Denials are recorded with the approver's Discord
+user id as the reason.
+
 ## Slack webhook
 
 Sends approval requests via an incoming webhook. Fire-and-forget — pair with slash commands or a separate integration for approvals.
@@ -173,5 +211,5 @@ See [Reducing approval fatigue](/concepts/approvals-and-audit#reducing-approval-
 - Use `stdio` or `tui` for local dev
 - Use `dashboard` when you want a browser-based approval queue
 - Use `macos` (or the Companion app) for native Mac notifications
-- Use Telegram or OpenClaw for interactive approval from an existing chat
+- Use Telegram, Discord or OpenClaw for interactive approval from an existing chat
 - Use Slack or a generic webhook for notifications, paired with a slash command or another decision route

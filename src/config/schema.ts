@@ -849,6 +849,16 @@ export const ApprovalProviderConfig = z.discriminatedUnion('type', [
     .strict(),
   z
     .object({
+      type: z.literal('discord'),
+      bot_token: EnvString,
+      // Discord user ids (numeric snowflakes) allowed to approve or deny; each gets every request.
+      approver_ids: z
+        .array(z.string().regex(/^\d+$/, 'Discord user ids are numeric'))
+        .min(1, 'List at least one Discord user id that may approve'),
+    })
+    .strict(),
+  z
+    .object({
       type: z.literal('openclaw'),
       gateway_url: z.string().default('ws://localhost:18789'),
       token: EnvString,

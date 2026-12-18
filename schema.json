@@ -2615,6 +2615,32 @@
                   "properties": {
                     "type": {
                       "type": "string",
+                      "const": "discord"
+                    },
+                    "bot_token": {
+                      "type": "string"
+                    },
+                    "approver_ids": {
+                      "minItems": 1,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^\\d+$"
+                      }
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "bot_token",
+                    "approver_ids"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
                       "const": "openclaw"
                     },
                     "gateway_url": {
@@ -2812,6 +2838,32 @@
                       "type",
                       "bot_token",
                       "chat_id"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "const": "discord"
+                      },
+                      "bot_token": {
+                        "type": "string"
+                      },
+                      "approver_ids": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^\\d+$"
+                        }
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "bot_token",
+                      "approver_ids"
                     ],
                     "additionalProperties": false
                   },

@@ -27,6 +27,7 @@ If your client times out long tool calls, use [async mode](#async-approvals).
 | macOS dialog    | `macos`       | Native approve/deny popup on Mac                               |
 | iOS companion   | `ios`         | APNs push notifications to the Airlock iOS companion app       |
 | Telegram        | `telegram`    | Remote approval from your phone                                |
+| Discord         | `discord`     | Approve/Deny buttons in a bot DM, from your phone              |
 | Slack           | `slack`       | Team-visible webhook notifications; pair with a decision route |
 | Generic webhook | `webhook`     | Custom integrations                                            |
 | OpenClaw        | `openclaw`    | WebSocket RPC to OpenClaw gateway                              |
