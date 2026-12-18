@@ -410,6 +410,28 @@ describe('DiscordHitlProvider', () => {
     );
   });
 
+  it('a press the engine rejects does not lock the request; the next press is decided', async () => {
+    const api = makeApi();
+    api.approve.mockImplementationOnce(() => {
+      throw new Error('engine refused');
+    });
+    const { provider, client } = await started(api);
+    await provider.notify([makeNotification()]);
+
+    const failed = press(client, APPROVERS[0], 'airlock:approve:req-1');
+    await flush();
+    expect(api.approve).toHaveBeenCalledTimes(1);
+    expect(failed.reply).not.toHaveBeenCalledWith(
+      expect.objectContaining({ content: 'Approved.' })
+    );
+    expect(h.logged.some((l) => l.level === 'warn')).toBe(true);
+
+    const retried = press(client, APPROVERS[0], 'airlock:approve:req-1');
+    await flush();
+    expect(api.approve).toHaveBeenCalledTimes(2);
+    expect(retried.reply).toHaveBeenCalledWith(expect.objectContaining({ content: 'Approved.' }));
+  });
+
   it('press on a re-sent message after restart resolves the same request', async () => {
     const first = await started();
     await first.provider.notify([makeNotification()]);
