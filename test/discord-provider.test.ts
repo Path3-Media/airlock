@@ -104,6 +104,8 @@ async function started(api = makeApi()) {
 }
 
 interface Rendered {
+  title: string;
+  footer: string;
   description: string;
   fields: Array<{ name: string; value: string }>;
   customIds: string[];
@@ -116,9 +118,9 @@ function render(payload: Record<string, unknown>): Rendered {
   const embeds = (payload['embeds'] as Array<{ toJSON(): Record<string, unknown> }>).map((e) =>
     e.toJSON()
   );
-  const rows = (payload['components'] as Array<{ toJSON(): Record<string, unknown> }>).map((r) =>
-    r.toJSON()
-  );
+  const rows = (
+    (payload['components'] as Array<{ toJSON(): Record<string, unknown> }> | undefined) ?? []
+  ).map((r) => r.toJSON());
   const files = ((payload['files'] as Array<{ name: string; attachment: Buffer }>) ?? []).map(
     (f) => ({ name: f.name, data: Buffer.from(f.attachment).toString('utf8') })
   );
@@ -127,6 +129,8 @@ function render(payload: Record<string, unknown>): Rendered {
   );
   const embed = embeds[0];
   return {
+    title: String(embed['title'] ?? ''),
+    footer: String((embed['footer'] as { text?: string } | undefined)?.text ?? ''),
     description: String(embed['description'] ?? ''),
     fields: (embed['fields'] as Array<{ name: string; value: string }>) ?? [],
     customIds,
@@ -322,6 +326,99 @@ describe('DiscordHitlProvider', () => {
       'airlock:approve:b',
       'airlock:approve:b',
     ]);
+  });
+
+  it('keeps a reason full of zero-width characters within the field limit', async () => {
+    const { provider, client } = await started();
+    await provider.notify([makeNotification({ context: { reason: '\u200b'.repeat(500) } })]);
+
+    expect(client.sent).toHaveLength(APPROVERS.length);
+    const out = render(client.sent[0].payload);
+    const reason = out.fields.find((f) => f.name.startsWith("Agent's reason"))!;
+    expect(reason.value.length).toBeLessThanOrEqual(1024);
+    expect(reason.value).toMatch(/^```\n[\s\S]*\n```$/);
+    expect(out.description).toMatch(/shortened/i);
+  });
+
+  it('keeps every embed field and the embed total within Discord limits', async () => {
+    const { provider, client } = await started();
+    const args = { body: '`'.repeat(1_700), note: '\u202e'.repeat(300) };
+    await provider.notify([
+      makeNotification({
+        agentId: '\u200b`'.repeat(400),
+        tool: 'srv/' + '\u2066'.repeat(400),
+        context: { reason: '\u200b'.repeat(500) },
+        escalated: true,
+        escalationReason: '`\u200b'.repeat(1_000),
+        args,
+      }),
+    ]);
+
+    expect(client.sent).toHaveLength(APPROVERS.length);
+    const out = render(client.sent[0].payload);
+    expect(out.title.length).toBeLessThanOrEqual(256);
+    expect(out.description.length).toBeLessThanOrEqual(4096);
+    expect(out.footer.length).toBeLessThanOrEqual(2048);
+    for (const field of out.fields) {
+      expect(field.name.length).toBeLessThanOrEqual(256);
+      expect(field.value.length).toBeLessThanOrEqual(1024);
+    }
+    const total =
+      out.title.length +
+      out.description.length +
+      out.footer.length +
+      out.fields.reduce((n, f) => n + f.name.length + f.value.length, 0);
+    expect(total).toBeLessThanOrEqual(6000);
+    // Arguments that don't fit are attached in full, and the embed says so.
+    expect(out.files.map((f) => f.name)).toEqual(['arguments.json']);
+    expect(JSON.parse(out.files[0].data)).toEqual(args);
+    expect(out.description).toMatch(/arguments\.json/);
+    expect(out.description).toMatch(/shortened/i);
+  });
+
+  it('retries a rejected DM once with a minimal message and the arguments attached', async () => {
+    const { provider, client } = await started();
+    client.users.send.mockImplementationOnce(() => Promise.reject(new Error('Invalid Form Body')));
+    await provider.notify([makeNotification()]);
+
+    // First approver: one failed send, then the minimal retry; second approver: one send.
+    expect(client.users.send).toHaveBeenCalledTimes(3);
+    const retry = client.users.send.mock.calls[1] as [string, Record<string, unknown>];
+    expect(retry[0]).toBe(APPROVERS[0]);
+    const out = render(retry[1]);
+    expect(out.customIds).toEqual(['airlock:approve:req-1', 'airlock:deny:req-1']);
+    expect(JSON.parse(out.files[0].data)).toEqual(makeNotification().args);
+    expect(out.description).toMatch(/dashboard/);
+    expect(out.serialized).not.toContain(CODE);
+    expect(provider.messagesFor('req-1')).toHaveLength(2);
+  });
+
+  it('sends plans without buttons and refuses a press on a plan', async () => {
+    const { provider, client, api } = await started();
+    await provider.notify([
+      makeNotification({
+        id: 'plan-1',
+        kind: 'plan',
+        tool: 'airlock/request_approval',
+        plan: [
+          { tool: 'hubspot/update_contact', args: { id: 1 } },
+          { tool: 'hubspot/update_contact', args: { id: 2 } },
+        ],
+      }),
+    ]);
+
+    const out = render(client.sent[0].payload);
+    expect(out.customIds).toEqual([]);
+    expect(out.description).toMatch(/dashboard/);
+    expect(out.description).toMatch(/2 calls/);
+
+    const interaction = press(client, APPROVERS[0], 'airlock:approve:plan-1');
+    await flush();
+    expect(api.approve).not.toHaveBeenCalled();
+    expect(api.deny).not.toHaveBeenCalled();
+    expect(interaction.reply).toHaveBeenCalledWith(
+      expect.objectContaining({ flags: MessageFlags.Ephemeral })
+    );
   });
 
   it('init failure does not throw and retries', async () => {

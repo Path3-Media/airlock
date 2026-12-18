@@ -144,6 +144,14 @@ arguments sit in a code block that their contents cannot close, and invisible or
 direction-changing characters are shown as `\uXXXX` escapes. The approval code is never sent to
 Discord; buttons carry the request id.
 
+Every part of the message is fitted to Discord's embed limits after escaping; anything cut is
+marked, and the message says the dashboard has it in full. If Discord still rejects a DM, it is
+sent once more as a minimal message (agent, tool, request id, buttons) with the arguments
+attached.
+
+Discord approves one call at a time. A plan (several calls approved together) is sent for
+information only, without buttons, and must be decided on the dashboard.
+
 If Discord is unreachable, Airlock keeps serving: login is retried with backoff (5 seconds,
 doubling to 5 minutes), requests stay pending for your other providers, and requests still
 pending when the bot connects are sent then. A press on a request that was already decided

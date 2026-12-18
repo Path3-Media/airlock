@@ -23,11 +23,17 @@ const CUSTOM_ID = /^airlock:(approve|deny):(.+)$/;
 const NO_MENTIONS = { parse: [] as [] };
 const LOGIN_RETRY_MIN_MS = 5_000;
 const LOGIN_RETRY_MAX_MS = 5 * 60_000;
-/** Longest argument JSON shown inline; Discord caps an embed description at 4096 characters. */
+// Discord's embed limits (https://discord.com/developers/docs/resources/message#embed-object-embed-limits).
+const DESCRIPTION_MAX = 4096;
+const FIELD_VALUE_MAX = 1024;
+const EMBED_TOTAL_MAX = 6000;
+/** Kept free of the 6,000-character embed total, for rounding and future fields. */
+const EMBED_TOTAL_MARGIN = 100;
+/** Longest argument JSON shown inline; longer arguments are attached. */
 const INLINE_ARGS_LIMIT = 3_500;
 const PREVIEW_ARGS_LIMIT = 1_000;
-const FIELD_TEXT_LIMIT = 900;
-const INLINE_VALUE_LIMIT = 200;
+/** Agent and tool names are short; anything longer is cut (after escaping). */
+const INLINE_VALUE_MAX = 200;
 
 /**
  * Approval requests as Discord DMs from a bot, decided with Approve/Deny buttons.
@@ -45,8 +51,11 @@ export class DiscordHitlProvider implements HitlProvider {
   private loginFailures = 0;
   private retryTimer?: NodeJS.Timeout;
   private readonly approvers: Set<string>;
-  /** Requests notified and not yet resolved, with the DMs sent for each. */
-  private readonly pending = new Map<string, DiscordMessageRef[]>();
+  /** Requests notified and not yet resolved: their kind, and the DMs sent for each. */
+  private readonly pending = new Map<
+    string,
+    { kind: HitlNotification['kind']; messages: DiscordMessageRef[] }
+  >();
   /** Requests notified while the bot was not connected; sent once it is. */
   private readonly queued = new Map<string, HitlNotification>();
 
@@ -90,7 +99,9 @@ export class DiscordHitlProvider implements HitlProvider {
 
   async notify(requests: HitlNotification[]): Promise<void> {
     for (const request of requests) {
-      if (!this.pending.has(request.id)) this.pending.set(request.id, []);
+      if (!this.pending.has(request.id)) {
+        this.pending.set(request.id, { kind: request.kind, messages: [] });
+      }
       if (!this.ready) {
         this.queued.set(request.id, request);
         continue;
@@ -106,8 +117,8 @@ export class DiscordHitlProvider implements HitlProvider {
     badgeCount: number;
   }): Promise<void> {
     this.queued.delete(status.id);
-    // The DMs sent for this request (this.pending.get(status.id)) are where a follow-up can show
-    // the outcome; for now they are just forgotten.
+    // The DMs sent for this request (this.pending.get(status.id)?.messages) are where a follow-up
+    // can show the outcome; for now they are just forgotten.
     this.pending.delete(status.id);
     return Promise.resolve();
   }
@@ -123,7 +134,7 @@ export class DiscordHitlProvider implements HitlProvider {
 
   /** The DMs sent for a still-pending request. */
   messagesFor(id: string): readonly DiscordMessageRef[] | undefined {
-    return this.pending.get(id);
+    return this.pending.get(id)?.messages;
   }
 
   private login(): void {
@@ -159,18 +170,39 @@ export class DiscordHitlProvider implements HitlProvider {
     const client = this.client;
     if (!djs || !client) return;
     for (const userId of this.approvers) {
-      try {
-        const message = await client.users.send(userId, buildMessage(djs, request));
-        // Resolved while this DM was being sent: nothing left to track.
+      const message = await this.sendOne(djs, client, userId, request);
+      // Undefined when resolved while the DM was being sent: nothing left to track.
+      if (message) {
         this.pending
           .get(request.id)
-          ?.push({ userId, channelId: message.channelId, messageId: message.id });
-      } catch (err) {
-        log.error(
-          { err: errorMessage(err), approvalId: request.id, userId },
-          'Failed to send Discord approval DM'
-        );
+          ?.messages.push({ userId, channelId: message.channelId, messageId: message.id });
       }
+    }
+  }
+
+  /** One DM; if Discord rejects it, once more as a minimal message with the arguments attached. */
+  private async sendOne(
+    djs: DiscordModule,
+    client: DiscordJs.Client,
+    userId: string,
+    request: HitlNotification
+  ): Promise<{ id: string; channelId: string } | undefined> {
+    try {
+      return await client.users.send(userId, buildMessage(djs, request));
+    } catch (err) {
+      log.warn(
+        { err: errorMessage(err), approvalId: request.id, userId },
+        'Discord rejected the approval DM; retrying with a minimal message'
+      );
+    }
+    try {
+      return await client.users.send(userId, buildMessage(djs, request, { minimal: true }));
+    } catch (err) {
+      log.error(
+        { err: errorMessage(err), approvalId: request.id, userId },
+        'Failed to send Discord approval DM'
+      );
+      return undefined;
     }
   }
 
@@ -191,9 +223,17 @@ export class DiscordHitlProvider implements HitlProvider {
       return;
     }
 
-    if (!this.pending.has(id)) {
+    const pending = this.pending.get(id);
+    if (!pending) {
       log.info({ userId, approvalId: id, action }, 'Discord press on a request no longer pending');
       await this.replyEphemeral(interaction, 'This request is no longer pending.');
+      return;
+    }
+
+    // Discord approves one call at a time (ADR-028); a plan's DM has no buttons.
+    if (pending.kind === 'plan') {
+      log.warn({ userId, approvalId: id, action }, 'Refused a Discord press on a plan');
+      await this.replyEphemeral(interaction, 'Plans are decided on the Airlock dashboard.');
       return;
     }
 
@@ -229,68 +269,125 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** The DM for one request. Never carries the approval code. */
+/**
+ * The DM for one request. Never carries the approval code. Every part is escaped first and then
+ * fitted to Discord's limits, so nothing an agent sends can push the message over them; when
+ * something is cut the embed says so, and arguments that don't fit are attached in full.
+ * `minimal` is the fallback for a DM Discord rejected: names, ids and the attached arguments.
+ */
 export function buildMessage(
   djs: DiscordModule,
-  request: HitlNotification
+  request: HitlNotification,
+  options: { minimal?: boolean } = {}
 ): DiscordJs.MessageCreateOptions {
+  const plan = request.kind === 'plan';
   const question = request.kind === 'question';
-  const title =
-    request.kind === 'plan'
-      ? 'Approve plan?'
-      : question
-        ? 'Question from an agent'
-        : 'Approval needed';
+  const title = plan
+    ? 'Plan for approval'
+    : question
+      ? 'Question from an agent'
+      : 'Approval needed';
+  let shortened = false;
+  const fit = (value: Fitted): string => {
+    shortened ||= value.cut;
+    return value.text;
+  };
+
+  const fields: Array<{ name: string; value: string; inline?: boolean }> = [
+    { name: 'Agent', value: fit(inlineCode(request.agentId)), inline: true },
+    { name: 'Tool', value: fit(inlineCode(request.tool)), inline: true },
+  ];
+  if (!options.minimal) {
+    fields.push(
+      { name: 'Tier', value: fit(inlineCode(request.tier ?? 'unknown')), inline: true },
+      { name: 'Expires', value: expiry(request.expiresAt), inline: true }
+    );
+    if (request.escalated) {
+      fields.push({
+        name: 'Flagged',
+        value: fit(codeBlock(request.escalationReason ?? 'flagged by a security check')),
+      });
+    }
+    if (request.context?.reason) {
+      fields.push({ name: "Agent's reason", value: fit(codeBlock(request.context.reason)) });
+    }
+  }
+  // Our own id; well under the 2,048-character footer limit.
+  const footer = fit(fitRendered(`Approval ${request.id}`, 200));
+
+  const argsValue = plan ? (request.plan ?? []) : request.args;
+  const json = escapeInvisible(prettyJson(argsValue));
+  const shown = neutraliseBackticks(json);
+
+  const notes: string[] = [];
+  if (plan) {
+    notes.push(
+      `This plan covers ${request.plan?.length ?? 0} calls approved together. Discord approves ` +
+        'one call at a time: decide this plan on the Airlock dashboard.'
+    );
+  }
+  if (options.minimal) {
+    notes.push(
+      'Discord could not show this request in full. The arguments are attached as ' +
+        'arguments.json; open the Airlock dashboard for the rest.'
+    );
+  }
+
+  const used =
+    title.length +
+    footer.length +
+    fields.reduce((n, field) => n + field.name.length + field.value.length, 0);
+  const room = Math.min(DESCRIPTION_MAX, EMBED_TOTAL_MAX - EMBED_TOTAL_MARGIN - used);
+
+  const files: DiscordJs.AttachmentBuilder[] = [];
+  let argsText: string;
+  const inlineArgs = `**Arguments**\n\`\`\`json\n${shown}\n\`\`\``;
+  const shortenedNote =
+    'Some details were shortened to fit Discord; the dashboard has them in full.';
+  const fixed = [...notes, shortenedNote].join('\n\n').length + 4;
+  if (!options.minimal && shown.length <= INLINE_ARGS_LIMIT && inlineArgs.length + fixed <= room) {
+    argsText = inlineArgs;
+  } else {
+    files.push(new djs.AttachmentBuilder(Buffer.from(json, 'utf8'), { name: 'arguments.json' }));
+    const header =
+      `**Arguments** are too long to show here (${json.length} characters). All of them are in ` +
+      'the attached arguments.json: read it before approving.';
+    const previewRoom = Math.min(PREVIEW_ARGS_LIMIT, room - fixed - header.length - 30);
+    if (options.minimal || previewRoom < 100) {
+      argsText = header;
+    } else {
+      const preview = fitRendered(shown, previewRoom);
+      argsText = `${header} The start:\n\`\`\`json\n${preview.text}\n\`\`\``;
+    }
+  }
+  if (shortened) notes.push(shortenedNote);
+  const description = [...notes, argsText].join('\n\n');
 
   const embed = new djs.EmbedBuilder()
     .setTitle(title)
     .setColor(request.escalated ? 0xe67e22 : 0x5865f2)
-    .addFields(
-      { name: 'Agent', value: inlineCode(request.agentId), inline: true },
-      { name: 'Tool', value: inlineCode(request.tool), inline: true },
-      { name: 'Tier', value: request.tier ?? 'unknown', inline: true },
-      { name: 'Expires', value: expiry(request.expiresAt), inline: true }
-    )
-    .setFooter({ text: `Approval ${request.id}` });
+    .addFields(fields)
+    .setDescription(description)
+    .setFooter({ text: footer });
 
-  if (request.escalated) {
-    embed.addFields({
-      name: 'Flagged',
-      value: codeBlock(request.escalationReason ?? 'flagged by a security check'),
-    });
-  }
-  if (request.context?.reason) {
-    embed.addFields({ name: "Agent's reason", value: codeBlock(request.context.reason) });
-  }
-
-  const argsValue = request.kind === 'plan' ? (request.plan ?? []) : request.args;
-  const json = escapeInvisible(prettyJson(argsValue));
-  const shown = neutraliseBackticks(json);
-  const files: DiscordJs.AttachmentBuilder[] = [];
-  if (shown.length <= INLINE_ARGS_LIMIT) {
-    embed.setDescription(`**Arguments**\n\`\`\`json\n${shown}\n\`\`\``);
-  } else {
-    files.push(new djs.AttachmentBuilder(Buffer.from(json, 'utf8'), { name: 'arguments.json' }));
-    embed.setDescription(
-      `**Arguments** are too long to show here (${json.length} characters). All of them are in ` +
-        'the attached arguments.json: read it before approving. The start:\n' +
-        `\`\`\`json\n${neutraliseBackticks(cut(json, PREVIEW_ARGS_LIMIT))}\n\`\`\``
+  const components: Array<DiscordJs.ActionRowBuilder<DiscordJs.ButtonBuilder>> = [];
+  if (!plan) {
+    const approve = new djs.ButtonBuilder()
+      .setCustomId(`airlock:approve:${request.id}`)
+      .setLabel(question ? 'Yes' : 'Approve')
+      .setStyle(djs.ButtonStyle.Success);
+    const deny = new djs.ButtonBuilder()
+      .setCustomId(`airlock:deny:${request.id}`)
+      .setLabel(question ? 'No' : 'Deny')
+      .setStyle(djs.ButtonStyle.Danger);
+    components.push(
+      new djs.ActionRowBuilder<DiscordJs.ButtonBuilder>().addComponents(approve, deny)
     );
   }
 
-  const approve = new djs.ButtonBuilder()
-    .setCustomId(`airlock:approve:${request.id}`)
-    .setLabel(question ? 'Yes' : 'Approve')
-    .setStyle(djs.ButtonStyle.Success);
-  const deny = new djs.ButtonBuilder()
-    .setCustomId(`airlock:deny:${request.id}`)
-    .setLabel(question ? 'No' : 'Deny')
-    .setStyle(djs.ButtonStyle.Danger);
-  const row = new djs.ActionRowBuilder<DiscordJs.ButtonBuilder>().addComponents(approve, deny);
-
   return {
     embeds: [embed],
-    components: [row],
+    components,
     ...(files.length > 0 ? { files } : {}),
     allowedMentions: NO_MENTIONS,
   };
@@ -351,30 +448,43 @@ function neutraliseBackticks(text: string): string {
   return text.replace(/`(?=`)/g, '`\u200b');
 }
 
-function codeBlock(text: string): string {
-  return `\`\`\`\n${neutraliseBackticks(escapeInvisible(cut(text, FIELD_TEXT_LIMIT)))}\n\`\`\``;
+interface Fitted {
+  text: string;
+  cut: boolean;
+}
+
+/** Cut already-rendered text to `max` characters (ellipsis included), never splitting a pair. */
+function fitRendered(rendered: string, max: number): Fitted {
+  if (rendered.length <= max) return { text: rendered, cut: false };
+  let end = max - 1;
+  if (/[\ud800-\udbff]/.test(rendered.charAt(end - 1))) end -= 1;
+  return { text: `${rendered.slice(0, end)}\u2026`, cut: true };
+}
+
+/** A code block field value: escaped and neutralised first, then fitted to 1,024 characters. */
+function codeBlock(text: string): Fitted {
+  const fence = '```';
+  const body = fitRendered(
+    neutraliseBackticks(escapeInvisible(text)),
+    FIELD_VALUE_MAX - 2 * (fence.length + 1)
+  );
+  return { text: `${fence}\n${body.text}\n${fence}`, cut: body.cut };
 }
 
 /** Inline code that nothing inside can close: backticks become a look-alike, lines are joined. */
-function inlineCode(text: string): string {
-  const clean = escapeInvisible(cut(text, INLINE_VALUE_LIMIT))
+function inlineCode(text: string): Fitted {
+  const clean = escapeInvisible(text)
     .replace(/`/g, '\u02cb')
     .replace(/[\r\n]+/g, ' ');
-  return clean.length > 0 ? `\`${clean}\`` : '(none)';
-}
-
-function cut(text: string, limit: number): string {
-  if (text.length <= limit) return text;
-  let end = limit;
-  // Don't split a surrogate pair.
-  if (/[\ud800-\udbff]/.test(text.charAt(end - 1))) end -= 1;
-  return `${text.slice(0, end)}…`;
+  if (clean.length === 0) return { text: '(none)', cut: false };
+  const body = fitRendered(clean, INLINE_VALUE_MAX - 2);
+  return { text: `\`${body.text}\``, cut: body.cut };
 }
 
 function expiry(expiresAt: string | undefined): string {
   if (!expiresAt) return 'Never';
   const ms = Date.parse(expiresAt);
-  if (Number.isNaN(ms)) return inlineCode(expiresAt);
+  if (Number.isNaN(ms)) return inlineCode(expiresAt).text;
   const seconds = Math.floor(ms / 1000);
   return `<t:${seconds}:R> (<t:${seconds}:t>)`;
 }
