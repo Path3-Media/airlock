@@ -9,17 +9,29 @@ permissions:
   contents: read
   packages: write
 
+concurrency:
+  group: path3-image-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   image:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Require tag commit on path3/main
+        run: |
+          git fetch origin path3/main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/path3/main
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
       - run: npm ci
       - run: npx vitest run
+      - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -30,8 +42,11 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          platforms: linux/amd64,linux/arm64
           push: true
           tags: ghcr.io/path3-media/airlock:${{ github.ref_name }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/Path3-Media/airlock
       - name: Print digest
         run: |
           echo "ghcr.io/path3-media/airlock@${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
