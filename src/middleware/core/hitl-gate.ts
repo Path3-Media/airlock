@@ -8,6 +8,7 @@ import {
   fingerprintCallWithUploads,
   type UploadFingerprintBinding,
 } from '../../uploads/resolve.js';
+import { PENDING_CAP_REFUSAL } from '../../hitl/engine.js';
 import { providerIdForTool } from '../../util/tool-name.js';
 
 const MAX_ESCALATION_REASON_LENGTH = 240;
@@ -75,10 +76,6 @@ function pendingResponse(tool: string, ticket: { id: string }): ToolCallResponse
   return { result: { content: [{ type: 'text', text }], isError: true }, text };
 }
 
-/** Shown to the agent when its pending-approval cap is reached. */
-export const PENDING_CAP_REFUSAL =
-  'Too many requests are waiting for approval. Nothing was executed. Ask Steve to review the queue before retrying.';
-
 const PROGRESS_INTERVAL_MS = 15_000;
 
 /** Keep a held-open call alive for clients that reset their timeout on progress notifications. */
@@ -98,6 +95,8 @@ function startProgressKeepalive(ctx: ToolCallContext): () => void {
   timer.unref();
   return () => clearInterval(timer);
 }
+
+export { PENDING_CAP_REFUSAL };
 
 export function hitlGateMiddleware(): Middleware {
   return async (ctx, next) => {
@@ -147,7 +146,7 @@ export function hitlGateMiddleware(): Middleware {
         request_id: ctx.callId,
         tool: ctx.toolName,
         args: serializeAuditArgs(ctx.args, ctx.meta),
-        result: 'hitl_denied',
+        result: 'hitl_capped',
       });
       return errorResponse(PENDING_CAP_REFUSAL);
     }

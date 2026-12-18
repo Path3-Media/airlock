@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { AllowlistEngine } from '../allowlist/engine.js';
-import type { ApprovalMode, HitlEngine } from '../hitl/engine.js';
+import { PendingCapError, type ApprovalMode, type HitlEngine } from '../hitl/engine.js';
 import { fingerprintCall, type ApprovalSubject, type ToolTier } from '../hitl/grants.js';
 import type { HitlBatcher } from '../hitl/batcher.js';
 import type { AuditLogger } from '../audit/logger.js';
@@ -117,7 +117,14 @@ export async function hookApiPlugin(app: FastifyInstance, opts: HookApiOpts): Pr
         });
       }
       if (!hitlEngine.findPendingCall(agentId, subject.fingerprint)) {
-        createTicket(hitlEngine, hitlBatcher, agentId, normalized.name, input, subject, 'async');
+        try {
+          createTicket(hitlEngine, hitlBatcher, agentId, normalized.name, input, subject, 'async');
+        } catch (err) {
+          if (err instanceof PendingCapError) {
+            return reply.send({ decision: 'deny', tool: normalized.name, reason: err.message });
+          }
+          throw err;
+        }
       }
       return reply.send({
         decision: 'deny',
@@ -129,15 +136,23 @@ export async function hookApiPlugin(app: FastifyInstance, opts: HookApiOpts): Pr
       });
     }
 
-    const ticket = createTicket(
-      hitlEngine,
-      hitlBatcher,
-      agentId,
-      normalized.name,
-      input,
-      subject,
-      'sync'
-    );
+    let ticket;
+    try {
+      ticket = createTicket(
+        hitlEngine,
+        hitlBatcher,
+        agentId,
+        normalized.name,
+        input,
+        subject,
+        'sync'
+      );
+    } catch (err) {
+      if (err instanceof PendingCapError) {
+        return reply.send({ decision: 'deny', tool: normalized.name, reason: err.message });
+      }
+      throw err;
+    }
 
     log.info({ ticket: ticket.id, code: ticket.code }, 'Hook waiting for HITL approval');
 

@@ -56,6 +56,18 @@ export interface ApproveOutcome {
 
 export class GrantSpecError extends Error {}
 
+/** Shown to the agent when its pending-approval cap is reached. */
+export const PENDING_CAP_REFUSAL =
+  'Too many requests are waiting for approval. Nothing was executed. Ask Steve to review the queue before retrying.';
+
+/** Thrown by HitlEngine.create when the agent is at approvals.max_pending_per_agent. */
+export class PendingCapError extends Error {
+  constructor() {
+    super(PENDING_CAP_REFUSAL);
+    this.name = 'PendingCapError';
+  }
+}
+
 interface PendingRequest {
   id: string;
   code: string;
@@ -207,6 +219,10 @@ export class HitlEngine implements ApprovalApi {
     subject?: ApprovalSubject;
     plan?: PlanEntry[];
   }): HitlTicket {
+    // Every creator path (gate, ask_user, plans, events, hooks) passes through here, so none can
+    // skip the cap. Callers reuse an existing pending request (findPendingCall) before creating.
+    const cap = this.opts.maxPendingPerAgent;
+    if (cap > 0 && this.pendingCount(params.agentId) >= cap) throw new PendingCapError();
     const id = generateId();
     const code = generateApprovalCode();
     const approvalArgs = redactApprovalArgs(

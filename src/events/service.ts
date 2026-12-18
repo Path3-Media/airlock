@@ -4,7 +4,7 @@ import type { AllowlistEngine } from '../allowlist/engine.js';
 import type { AuditLogger } from '../audit/logger.js';
 import type { AgentConfig } from '../config/schema.js';
 import type { HitlBatcher } from '../hitl/batcher.js';
-import type { HitlEngine } from '../hitl/engine.js';
+import { PendingCapError, type HitlEngine } from '../hitl/engine.js';
 import { fingerprintCall, type ApprovalSubject } from '../hitl/grants.js';
 import { evaluateArgPolicy } from '../middleware/core/arg-policy.js';
 import { generateId } from '../util/id.js';
@@ -969,14 +969,29 @@ export class EventService {
       'Event subscription requires human approval'
     );
 
-    const ticket = hitlEngine.create({
-      agentId: ctx.agentId,
-      tool: approvalTarget,
-      args: approvalArgs,
-      kind: 'call',
-      mode: 'sync',
-      subject,
-    });
+    let ticket;
+    try {
+      ticket = hitlEngine.create({
+        agentId: ctx.agentId,
+        tool: approvalTarget,
+        args: approvalArgs,
+        kind: 'call',
+        mode: 'sync',
+        subject,
+      });
+    } catch (err) {
+      if (!(err instanceof PendingCapError)) throw err;
+      auditLogger.log({
+        agent_id: ctx.agentId,
+        request_id: callId,
+        tool: approvalTarget,
+        args: JSON.stringify(approvalArgs),
+        result: 'hitl_capped',
+      });
+      throw createEventsError(EVENTS_ERROR_CODES.Forbidden, err.message, {
+        reason: 'hitl_capped',
+      });
+    }
 
     const notification = hitlEngine.buildNotification(ticket.id);
     if (notification) hitlBatcher.add(notification);

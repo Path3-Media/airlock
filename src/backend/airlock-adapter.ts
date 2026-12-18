@@ -2,7 +2,7 @@ import type { Tool } from '@modelcontextprotocol/server';
 import type { BackendAdapter } from './types.js';
 import type { ToolCall, ToolResult } from '../types.js';
 import type { HitlBatcher } from '../hitl/batcher.js';
-import type { HitlEngine } from '../hitl/engine.js';
+import { PendingCapError, type HitlEngine } from '../hitl/engine.js';
 import type { ActivityStream, AirlockActivitySeverity } from '../activity/stream.js';
 import type { AgentConfig } from '../config/schema.js';
 import type { ProviderConnectionStatus } from '../pool/status.js';
@@ -315,12 +315,18 @@ export class AirlockBackendAdapter implements BackendAdapter {
       ...(context ? { context } : {}),
     };
 
-    const ticket = hitlEngine.create({
-      agentId: toolCall.agentId,
-      tool: AIRLOCK_ASK_USER_TOOL,
-      args,
-      kind: 'question',
-    });
+    let ticket;
+    try {
+      ticket = hitlEngine.create({
+        agentId: toolCall.agentId,
+        tool: AIRLOCK_ASK_USER_TOOL,
+        args,
+        kind: 'question',
+      });
+    } catch (err) {
+      if (err instanceof PendingCapError) return { success: false, error: err.message };
+      throw err;
+    }
     const notification = hitlEngine.buildNotification(ticket.id);
     if (notification) hitlBatcher.add(notification);
 
@@ -494,15 +500,21 @@ export class AirlockBackendAdapter implements BackendAdapter {
 
     const mode =
       this.deps.getAgentConfig?.(toolCall.agentId)?.approval_mode ?? hitlEngine.defaultMode;
-    const ticket = hitlEngine.create({
-      agentId: toolCall.agentId,
-      tool: AIRLOCK_REQUEST_APPROVAL_TOOL,
-      args: { reason, calls: plan.map(({ tool, args }) => ({ tool, args })) },
-      context: { reason },
-      kind: 'plan',
-      mode,
-      plan,
-    });
+    let ticket;
+    try {
+      ticket = hitlEngine.create({
+        agentId: toolCall.agentId,
+        tool: AIRLOCK_REQUEST_APPROVAL_TOOL,
+        args: { reason, calls: plan.map(({ tool, args }) => ({ tool, args })) },
+        context: { reason },
+        kind: 'plan',
+        mode,
+        plan,
+      });
+    } catch (err) {
+      if (err instanceof PendingCapError) return { success: false, error: err.message };
+      throw err;
+    }
     const notification = hitlEngine.buildNotification(ticket.id);
     if (notification) hitlBatcher.add(notification);
 
