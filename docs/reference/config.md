@@ -579,6 +579,7 @@ approvals:
   timeout_ms: 300000
   batch_window_ms: 250 # group parallel calls into one notification (0 = off)
   mode: sync # or async: answer "pending" at once; the agent retries once approved
+  denial_memory_ms: 300000 # async: how long a denial is remembered, so retries don't re-prompt (0 = off)
   grants:
     default_duration_ms: 900000 # "approve & allow…" grants default to 15 minutes
     max_duration_ms: 86400000 # hard cap for any grant
@@ -587,7 +588,8 @@ approvals:
 ```
 
 If `approvals.provider` is omitted it defaults to `{ type: stdio }`. Defaults:
-`timeout_ms: 300000` (`0` = no timeout), `batch_window_ms: 250`, `mode: sync`.
+`timeout_ms: 300000` (`0` = no timeout), `batch_window_ms: 250`, `mode: sync`,
+`denial_memory_ms: 300000`.
 The `macos` provider also accepts an optional `sound` (a macOS sound name such as
 `Glass` or `Submarine`).
 

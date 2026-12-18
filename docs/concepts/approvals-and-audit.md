@@ -182,7 +182,8 @@ post an approval code into your chat channel and approve itself.
 When you approve, Airlock creates a single-use grant for that exact call, valid for
 `approvals.grants.async_ttl_ms` (30 min). The agent's retry goes through even if it reconnected
 in between. Retrying while the request is still pending doesn't create a second request. Retrying
-right after a denial gets the denial back without prompting you again.
+right after a denial gets the denial back without prompting you again, for
+`approvals.denial_memory_ms` (5 min).
 
 `airlock_await_approval` waits up to ~50 seconds per call, which keeps it under client timeouts.
 

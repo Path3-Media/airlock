@@ -984,6 +984,13 @@ export const ApprovalsConfig = z
     // sync: hold the tool call open until decided. async: answer "pending" immediately; the agent
     // retries (or calls airlock/await_approval) once approved. Per-agent `approval_mode` overrides.
     mode: z.enum(['sync', 'async']).default('sync'),
+    // How long an async denial is remembered, so the agent's retries get the denial back instead of
+    // re-prompting the operator. 0 = don't remember.
+    denial_memory_ms: z
+      .number()
+      .int()
+      .min(0)
+      .default(5 * 60_000),
     grants: ApprovalGrantsConfig.prefault({}),
     previews: z.record(PreviewToolName, ApprovalPreviewConfig).prefault({}),
   })

@@ -39,6 +39,7 @@ export function engineOptionsFromConfig(
   const grants = config.approvals.grants as Config['approvals']['grants'] | undefined;
   return {
     defaultMode: config.approvals.mode ?? 'sync',
+    denialMemoryMs: config.approvals.denial_memory_ms as number | undefined,
     asyncGrantTtlMs: grants?.async_ttl_ms,
     planGrantTtlMs: grants?.plan_ttl_ms,
     defaultGrantDurationMs: grants?.default_duration_ms,
