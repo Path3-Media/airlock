@@ -107,6 +107,8 @@ export interface HitlEngineOptions {
   maxGrantDurationMs?: number;
   /** How long a denied async call stays denied on retry (stops retry spam). */
   denialMemoryMs?: number;
+  /** Most approval requests one agent may have pending at once. 0 or unset = no cap. */
+  maxPendingPerAgent?: number;
   /** Profiles whose allow/ask lists cover a tool — offered as grant scopes. */
   profilesForTool?: (tool: string) => string[];
 }
@@ -126,6 +128,7 @@ const DEFAULTS = {
   defaultGrantDurationMs: 15 * 60_000,
   maxGrantDurationMs: 24 * 60 * 60_000,
   denialMemoryMs: 5 * 60_000,
+  maxPendingPerAgent: 0,
 };
 
 function redactApprovalArgs(
@@ -164,6 +167,7 @@ export class HitlEngine implements ApprovalApi {
       defaultGrantDurationMs: options.defaultGrantDurationMs ?? DEFAULTS.defaultGrantDurationMs,
       maxGrantDurationMs: options.maxGrantDurationMs ?? DEFAULTS.maxGrantDurationMs,
       denialMemoryMs: options.denialMemoryMs ?? DEFAULTS.denialMemoryMs,
+      maxPendingPerAgent: options.maxPendingPerAgent ?? DEFAULTS.maxPendingPerAgent,
       profilesForTool: options.profilesForTool,
     };
   }
@@ -178,6 +182,11 @@ export class HitlEngine implements ApprovalApi {
 
   get defaultMode(): ApprovalMode {
     return this.opts.defaultMode;
+  }
+
+  /** Per-agent cap on pending approvals; 0 = no cap. */
+  get maxPendingPerAgent(): number {
+    return this.opts.maxPendingPerAgent;
   }
 
   configure(options: Omit<HitlEngineOptions, 'grants'>): void {
@@ -449,9 +458,15 @@ export class HitlEngine implements ApprovalApi {
     });
   }
 
-  /** Number of pending approvals, without building each one's display payload. */
-  pendingCount(): number {
-    return this.pending.size;
+  /**
+   * Number of pending approvals, without building each one's display payload. With an agentId,
+   * only that agent's requests.
+   */
+  pendingCount(agentId?: string): number {
+    if (agentId === undefined) return this.pending.size;
+    let n = 0;
+    for (const req of this.pending.values()) if (req.agentId === agentId) n += 1;
+    return n;
   }
 
   hasPending(id: string): boolean {

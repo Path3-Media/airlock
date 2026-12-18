@@ -991,6 +991,9 @@ export const ApprovalsConfig = z
       .int()
       .min(0)
       .default(5 * 60_000),
+    // Most approval requests one agent may have pending at once; further new requests are refused
+    // until the operator decides some. Unset = no cap.
+    max_pending_per_agent: z.number().int().min(1).optional(),
     grants: ApprovalGrantsConfig.prefault({}),
     previews: z.record(PreviewToolName, ApprovalPreviewConfig).prefault({}),
   })

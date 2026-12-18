@@ -40,6 +40,7 @@ export function engineOptionsFromConfig(
   return {
     defaultMode: config.approvals.mode ?? 'sync',
     denialMemoryMs: config.approvals.denial_memory_ms as number | undefined,
+    maxPendingPerAgent: config.approvals.max_pending_per_agent ?? 0,
     asyncGrantTtlMs: grants?.async_ttl_ms,
     planGrantTtlMs: grants?.plan_ttl_ms,
     defaultGrantDurationMs: grants?.default_duration_ms,

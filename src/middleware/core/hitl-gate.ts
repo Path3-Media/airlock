@@ -75,6 +75,10 @@ function pendingResponse(tool: string, ticket: { id: string }): ToolCallResponse
   return { result: { content: [{ type: 'text', text }], isError: true }, text };
 }
 
+/** Shown to the agent when its pending-approval cap is reached. */
+export const PENDING_CAP_REFUSAL =
+  'Too many requests are waiting for approval. Nothing was executed. Ask Steve to review the queue before retrying.';
+
 const PROGRESS_INTERVAL_MS = 15_000;
 
 /** Keep a held-open call alive for clients that reset their timeout on progress notifications. */
@@ -133,6 +137,19 @@ export function hitlGateMiddleware(): Middleware {
       }
       const existing = hitlEngine.findPendingCall(subject.agentId, subject.fingerprint);
       if (existing) return pendingResponse(ctx.toolName, existing);
+    }
+
+    // Applies in every mode: sync calls hold a pending request open too.
+    const cap = hitlEngine.maxPendingPerAgent;
+    if (cap > 0 && hitlEngine.pendingCount(subject.agentId) >= cap) {
+      auditLogger.log({
+        agent_id: ctx.agentId,
+        request_id: ctx.callId,
+        tool: ctx.toolName,
+        args: serializeAuditArgs(ctx.args, ctx.meta),
+        result: 'hitl_denied',
+      });
+      return errorResponse(PENDING_CAP_REFUSAL);
     }
 
     // The engine redacts args before they are stored or shown to the operator.

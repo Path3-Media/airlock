@@ -157,13 +157,14 @@ approvals:
 
 These options work with all providers:
 
-| Option             | Description                                                                                                     | Default               |
-| ------------------ | --------------------------------------------------------------------------------------------------------------- | --------------------- |
-| `timeout_ms`       | How long to wait for approval before auto-denying                                                               | `300000` (5 min)      |
-| `batch_window_ms`  | Group requests within this window into one notification with approve all                                        | `250`                 |
-| `mode`             | `sync` holds the call open; `async` returns "pending" and the agent retries                                     | `sync`                |
-| `denial_memory_ms` | Async mode: how long a denial is remembered so the agent's retries get it back without re-prompting (`0` = off) | `300000` (5 min)      |
-| `grants.*`         | Grant durations: `default_duration_ms`, `max_duration_ms`, `plan_ttl_ms`, `async_ttl_ms`                        | 15m / 24h / 30m / 30m |
+| Option                  | Description                                                                                                                 | Default               |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------- | --------------------- |
+| `timeout_ms`            | How long to wait for approval before auto-denying                                                                           | `300000` (5 min)      |
+| `batch_window_ms`       | Group requests within this window into one notification with approve all                                                    | `250`                 |
+| `mode`                  | `sync` holds the call open; `async` returns "pending" and the agent retries                                                 | `sync`                |
+| `denial_memory_ms`      | Async mode: how long a denial is remembered so the agent's retries get it back without re-prompting (`0` = off)             | `300000` (5 min)      |
+| `max_pending_per_agent` | Most approvals one agent may have pending at once; a new request past it is refused, while a retry of a pending call is not | unset (no cap)        |
+| `grants.*`              | Grant durations: `default_duration_ms`, `max_duration_ms`, `plan_ttl_ms`, `async_ttl_ms`                                    | 15m / 24h / 30m / 30m |
 
 See [Reducing approval fatigue](/concepts/approvals-and-audit#reducing-approval-fatigue).
 
