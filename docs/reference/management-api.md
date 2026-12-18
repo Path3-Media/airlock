@@ -293,8 +293,9 @@ curl -X POST http://localhost:4113/hitl/approve/550e8400-e29b-41d4-a716-44665544
 ```
 
 `scope` is `tool`, `tier` (with `tier: read|write`), `provider` or `profile` (with `profile`).
-Optional: `duration_ms`, `max_uses`, `session_only`. Requests flagged by a security check can't
-be widened into a grant; trying returns `400`.
+Optional: `duration_ms`, `max_uses`, `session_only`. Requests flagged by a security check, and
+calls to a `destructive` tool, can't be widened into a grant; trying returns `400`. No grant covers
+a destructive call, including one created with `POST /hitl/grants`.
 
 `session_only` binds the grant to the agent session that made the request, so other agents sharing
 the same profile aren't covered. Over streamable HTTP the session is the id the agent sends

@@ -5,6 +5,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { AuditLogger } from '../src/audit/logger.js';
 import { HitlEngine } from '../src/hitl/engine.js';
+import { fingerprintCall } from '../src/hitl/grants.js';
 import { HitlBatcher } from '../src/hitl/batcher.js';
 import { wireBatcher } from '../src/hitl/runtime.js';
 import { ApprovalStreamHub } from '../src/hitl/approval-stream.js';
@@ -105,6 +106,51 @@ describe('approval decision routes', () => {
       const response = await app!.inject({ method: 'POST', url: `/approve?code=${batchCode}` });
       expect(response.statusCode).toBe(200);
       expect(engine.pendingCount()).toBe(0);
+    });
+
+    it('refuses a time-limited grant for a destructive call, and still approves it once', async () => {
+      const args = { to: 'a@example.com' };
+      const ticket = engine.create({
+        agentId: 'dev',
+        tool: 'mail/send',
+        args,
+        kind: 'call',
+        mode: 'async',
+        subject: {
+          agentId: 'dev',
+          tool: 'mail/send',
+          fingerprint: fingerprintCall('mail/send', args),
+          provider: 'mail',
+          tier: 'destructive',
+          escalated: false,
+        },
+      });
+      batcher.add(engine.buildNotification(ticket.id)!);
+      await vi.waitFor(() => expect(hub.getPendingByCode(ticket.code)).toBeDefined());
+      expect(hub.getPendingByCode(ticket.code)?.grantOptions).toBeUndefined();
+
+      for (const query of [
+        'grant_scope=tool&duration_ms=900000',
+        'grant_scope=tool&duration_ms=3600000',
+        'grant_scope=provider&duration_ms=3600000',
+        'grant_scope=tier&grant_tier=write',
+        'remember=temporary&duration_ms=900000',
+      ]) {
+        const refused = await app!.inject({
+          method: 'POST',
+          url: `/approve?code=${ticket.code}&${query}`,
+        });
+        expect(refused.statusCode, query).toBe(400);
+        expect(refused.json().error).toMatch(/destructive tool/);
+      }
+      expect(engine.hasPending(ticket.id)).toBe(true);
+      expect(engine.listGrants()).toHaveLength(0);
+
+      const once = await app!.inject({ method: 'POST', url: `/approve?code=${ticket.code}` });
+      expect(once.statusCode).toBe(200);
+      expect(auditLogger.getHitlById(ticket.id)?.status).toBe('approved');
+      // Only the single-use pass for the agent's exact retry is left behind.
+      expect(engine.listGrants().map((g) => g.scope.kind)).toEqual(['call']);
     });
 
     it('ignores duration_ms on an "always" rule rather than failing after approving', async () => {

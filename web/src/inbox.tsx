@@ -62,9 +62,11 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
 // Scoped grants a routine call can be approved with. Plans, questions, and calls flagged by a
-// detector only ever get a single approval.
+// detector only ever get a single approval. Destructive calls get no time-limited grant either:
+// the gateway refuses one, because no grant may cover a destructive call.
 export function buildGrantChoices(p: PendingApproval): GrantChoice[] {
   if (p.kind !== 'call' || isPlan(p) || isQuestion(p) || p.escalated) return [];
+  if (p.tier === 'destructive') return alwaysAllowChoices(p);
   const choices: GrantChoice[] = [
     {
       id: 'tool-15m',
@@ -118,17 +120,22 @@ export function buildGrantChoices(p: PendingApproval): GrantChoice[] {
     }
   }
 
-  if (!p.tool.startsWith('event:')) {
-    choices.push({
+  choices.push(...alwaysAllowChoices(p));
+  return choices;
+}
+
+function alwaysAllowChoices(p: PendingApproval): GrantChoice[] {
+  if (p.tool.startsWith('event:')) return [];
+  return [
+    {
       id: 'always',
       label: 'Always allow',
       sub: 'Adds an allow rule to airlock.yaml',
       options: { remember: 'always' },
       toast: `Always allowing ${p.tool}`,
       permanent: true,
-    });
-  }
-  return choices;
+    },
+  ];
 }
 
 function approveLabel(p: PendingApproval): string {
@@ -619,6 +626,11 @@ function Inspector({
             <Notice tone="error">
               Flagged by a detector or command policy. Scoped and permanent grants are off for this
               call; check the exact arguments before approving once.
+            </Notice>
+          )}
+          {!request.escalated && request.tier === 'destructive' && !plan && !question && (
+            <Notice tone="warn">
+              Destructive tool. Time-limited grants are off: each call needs its own approval.
             </Notice>
           )}
 

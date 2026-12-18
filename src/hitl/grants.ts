@@ -13,6 +13,9 @@ const log = childLogger('hitl-grants');
  * Follows the MCP spec defaults: a tool is only `read` when it says `readOnlyHint: true`, and only
  * `write` (non-destructive) when it says `destructiveHint: false`. Everything else is treated as
  * `destructive`, so an unannotated tool never sneaks into a "read-only tools" grant.
+ *
+ * A `destructive` call is never covered by a tool, tier, provider or profile grant: each one is
+ * approved on its own (see `GrantStore.covers`).
  */
 export type ToolTier = 'read' | 'write' | 'destructive';
 
@@ -34,7 +37,7 @@ export function tierCovers(grantTier: ToolTier, toolTier: ToolTier): boolean {
 export type GrantScope =
   /** One exact call: tool + canonical args fingerprint. Created by plans and async approvals. */
   | { kind: 'call'; tool: string; fingerprint: string }
-  /** Any call to one tool. */
+  /** Any call to one tool. This and the broader scopes below never cover a destructive call. */
   | { kind: 'tool'; tool: string }
   /** Any tool at or below a safety tier, optionally limited to one provider. */
   | { kind: 'tier'; tier: Exclude<ToolTier, 'destructive'>; provider?: string }
@@ -315,6 +318,10 @@ export class GrantStore {
       return scope.tool === subject.tool && scope.fingerprint === subject.fingerprint;
     }
     if (subject.escalated) return false;
+    // A destructive call is only ever covered by an exact `call` grant (an approve-once retry or a
+    // plan), so the operator always sees its arguments. No tool, tier, provider or profile grant
+    // covers one, even a grant made earlier while approving a harmless call of the same provider.
+    if (subject.tier === 'destructive') return false;
     // Event subscriptions (`event:<provider>/<name>`) must never be implicitly authorized by
     // tool-level provider, tier, or profile grants — only an exact `call` or exact `tool` grant
     // scoped to `event:<name>` may cover them.

@@ -2,9 +2,10 @@
 
 This is Path3-Media's fork of airlock-dev/airlock. Every change it carries beyond upstream is listed here.
 
-| Change | Why it stays here | Upstream PR |
-| --- | --- | --- |
-| `.github/workflows/path3-image.yml` | publishes Path3-Media's image; only this fork needs it | not offered |
+| Change                                                                                                                           | Why it stays here                                                          | Upstream PR     |
+| -------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | --------------- |
+| `.github/workflows/path3-image.yml`                                                                                              | publishes Path3-Media's image; only this fork needs it                     | not offered     |
+| No grant covers a `destructive` call; approve-once still works (`src/hitl/grants.ts`, `src/hitl/engine.ts`, `web/src/inbox.tsx`) | our rule: no time-limited grant for a tool that changes or sends something | not yet offered |
 
 # Airlock
 

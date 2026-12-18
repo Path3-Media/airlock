@@ -86,6 +86,12 @@ Grants are deliberately limited:
 - **Never for flagged calls.** If a detector, command policy or exec policy escalated a call
   (for example, the injection detector fired), no broad grant covers it. You also can't widen it
   into a grant. Approve-all skips it too.
+- **Never for destructive tools.** A call to a `destructive` tool (see [Safety tiers](#safety-tiers))
+  is only ever approved once: no `tool`, `tier`, `provider` or `profile` grant covers it, even one
+  made earlier on a harmless call of the same provider, and you can't widen its approval into a
+  grant. The single-use pass that lets an [async](#async-approvals) agent retry the exact call
+  still works, and so do [plans](#plans-the-agent-asks-for-everything-up-front), which list exact
+  calls.
 - **Optionally session-bound.** A grant can be limited to the MCP session that asked.
 - **Revocable.** Grants survive restarts (they're stored in SQLite) and can be listed and revoked
   at any time.
@@ -107,8 +113,9 @@ Tier grants use each tool's MCP annotations:
 - `destructiveHint: false` → `write`
 - anything else → `destructive`
 
-Tier grants never cover `destructive` tools. Annotations come from the upstream server, so set the
-tier yourself when you don't trust them or a server doesn't provide them:
+No grant covers a `destructive` tool, so a tool with no annotations is approved one call at a
+time. Annotations come from the upstream server, so set the tier yourself when you don't trust them
+or a server doesn't provide them:
 
 ```yaml
 agents:

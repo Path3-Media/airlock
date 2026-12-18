@@ -723,6 +723,11 @@ export class HitlEngine implements ApprovalApi {
         'This call was flagged for review by a security check; it cannot be widened into a grant'
       );
     }
+    if (subject.tier === 'destructive') {
+      throw new GrantSpecError(
+        `${subject.tool} is a destructive tool: approve each call once; it cannot be widened into a grant`
+      );
+    }
     const isEventSubject = subject.tool.startsWith('event:');
     if (isEventSubject && spec.scope !== 'tool') {
       throw new GrantSpecError(
@@ -757,7 +762,10 @@ export class HitlEngine implements ApprovalApi {
 
   private grantOptionsFor(req: PendingRequest): GrantOption[] {
     const subject = req.subject;
-    if (req.kind !== 'call' || !subject || subject.escalated) return [];
+    // Destructive calls are approved one at a time, like flagged ones: no grant can cover them.
+    if (req.kind !== 'call' || !subject || subject.escalated || subject.tier === 'destructive') {
+      return [];
+    }
     const options: GrantOption[] = [{ scope: 'tool', label: `Allow ${subject.tool}` }];
     if (subject.tool.startsWith('event:')) {
       return options;

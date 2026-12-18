@@ -159,7 +159,9 @@ with a JSON view. Plans list each step with its own arguments.
 grants a time-boxed permission for this tool, the provider's read-only or
 non-destructive tools, every tool on the provider, or a profile, and
 **Always allow** writes an allow rule to `airlock.yaml`. Plans, questions, and
-calls flagged by a detector only ever get a single approval.
+calls flagged by a detector only ever get a single approval. A destructive call
+gets no time-boxed grant either: no grant can cover one, so each call is
+approved on its own.
 
 ### Grants
 

@@ -689,6 +689,15 @@ describe('http-transport: stateless serving', () => {
   });
 });
 
+// The echo tool has no annotations, so it counts as destructive, and no grant covers a destructive
+// call. Mark it non-destructive so these tests can take a grant.
+const SESSION_GRANT_AGENT: Partial<AgentConfig> = {
+  allow: [],
+  ask: ['tools/*'],
+  deny: [],
+  tool_overrides: { 'tools/echo': { tier: 'write' } },
+};
+
 describe('http-transport: agent-supplied session id', () => {
   it.each([
     ['X-Airlock-Session-Id header', { headers: { 'X-Airlock-Session-Id': 'codex-run-1' } }, ''],
@@ -696,7 +705,7 @@ describe('http-transport: agent-supplied session id', () => {
   ])('resolves the %s for the calling agent', async (_label, connectOpts, query) => {
     const resolveSessionId = vi.fn((agentId: string, id: string) => `${agentId}:${id}:opaque`);
     const srv = await buildServer({
-      agentConfig: { allow: [], ask: ['tools/*'], deny: [] },
+      agentConfig: SESSION_GRANT_AGENT,
       resolveSessionId,
     });
     try {
@@ -724,7 +733,7 @@ describe('http-transport: agent-supplied session id', () => {
   it('leaves the call without a session when the agent sends none', async () => {
     const resolveSessionId = vi.fn((agentId: string, id: string) => `${agentId}:${id}`);
     const srv = await buildServer({
-      agentConfig: { allow: [], ask: ['tools/*'], deny: [] },
+      agentConfig: SESSION_GRANT_AGENT,
       resolveSessionId,
     });
     try {

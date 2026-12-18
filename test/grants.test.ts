@@ -932,3 +932,166 @@ describe('review regressions', () => {
     expect(result.success).toBe(false);
   });
 });
+
+describe('destructive calls are never covered by a grant', () => {
+  const okResponse: ToolCallResponse = { result: 'ok', text: 'ok' };
+  const future = () => new Date(Date.now() + 60_000).toISOString();
+
+  function destructive(overrides: Partial<ApprovalSubject> = {}): ApprovalSubject {
+    return subject({
+      tool: 'gmail/send_email',
+      tier: 'destructive',
+      fingerprint: fingerprintCall('gmail/send_email', { to: 'a@example.com' }),
+      ...overrides,
+    });
+  }
+
+  function makeEngine(options: ConstructorParameters<typeof HitlEngine>[3] = {}) {
+    return new HitlEngine(makeAuditLogger(), makeProvider(), 60_000, {
+      profilesForTool: (tool) => (tool.startsWith('gmail/') ? ['email'] : []),
+      ...options,
+    });
+  }
+
+  it('the engine refuses tool, tier, provider and profile grants for a destructive call', async () => {
+    const engine = makeEngine();
+    const req = createCall(engine, destructive());
+    const specs = [
+      { scope: 'tool', durationMs: 15 * 60_000 },
+      { scope: 'tool', durationMs: 60 * 60_000, maxUses: 1 },
+      { scope: 'tier' },
+      { scope: 'tier', tier: 'write' },
+      { scope: 'provider', durationMs: 60 * 60_000 },
+      { scope: 'profile', profile: 'email' },
+    ] as const;
+    for (const grant of specs) {
+      expect(() => engine.approve(req.id, { grant })).toThrow(/destructive tool/);
+      expect(() => engine.approveByCode(req.code, { grant })).toThrow(GrantSpecError);
+    }
+    expect(engine.hasPending(req.id)).toBe(true);
+    expect(engine.listGrants()).toHaveLength(0);
+
+    // The approval UIs are offered no grant to choose from.
+    expect(engine.getPending()[0].grantOptions).toBeUndefined();
+    expect(engine.buildNotification(req.id)?.grantOptions).toBeUndefined();
+
+    // Approving it once still works.
+    expect(engine.approve(req.id)?.approved).toEqual([req.id]);
+    expect(await req.result).toBe('approved');
+  });
+
+  it('no tool, tier, provider or profile grant covers a destructive call; an exact call grant does', () => {
+    const store = new GrantStore(undefined, { profileCovers: () => true });
+    const s = destructive();
+    for (const scope of [
+      { kind: 'tool', tool: s.tool },
+      { kind: 'tier', tier: 'write', provider: 'gmail' },
+      { kind: 'provider', provider: 'gmail' },
+      { kind: 'profile', profile: 'email' },
+    ] as const) {
+      store.create({ agentId: 'agent1', scope, source: 'operator', expiresAt: future() });
+    }
+    expect(store.find(s)).toBeUndefined();
+    expect(store.find(subject({ tool: 'gmail/archive', tier: 'write' }))).toBeDefined();
+
+    store.create({
+      agentId: 'agent1',
+      scope: { kind: 'call', tool: s.tool, fingerprint: s.fingerprint },
+      source: 'async',
+      usesRemaining: 1,
+    });
+    expect(store.find(s)?.scope.kind).toBe('call');
+  });
+
+  it('a provider grant made on a harmless call covers its non-destructive calls, never its destructive ones', async () => {
+    const engine = makeEngine();
+    const heldSend = createCall(engine, destructive({ fingerprint: 'held-send' }));
+    const read = createCall(engine, subject({ fingerprint: 'read-1' }));
+
+    const outcome = engine.approve(read.id, {
+      grant: { scope: 'provider', durationMs: 60 * 60_000 },
+    });
+    expect(outcome?.grant?.scope).toEqual({ kind: 'provider', provider: 'gmail' });
+    expect(outcome?.approved).toEqual([read.id]);
+    expect(await read.result).toBe('approved');
+    // The sweep of pending calls left the destructive one held.
+    expect(engine.hasPending(heldSend.id)).toBe(true);
+
+    // Later calls: the provider's other tools are covered, its destructive ones are not.
+    expect(engine.consumeGrant(subject({ fingerprint: 'read-2' }))?.id).toBe(outcome!.grant!.id);
+    expect(
+      engine.consumeGrant(subject({ tool: 'gmail/archive', tier: 'write', fingerprint: 'w' }))
+    ).toBeDefined();
+    expect(engine.consumeGrant(destructive())).toBeUndefined();
+    expect(engine.consumeGrant(destructive({ fingerprint: 'other-send' }))).toBeUndefined();
+  });
+
+  describe('through the gate', () => {
+    function makeCtx(engine: HitlEngine, args: Record<string, unknown>): ToolCallContext {
+      return {
+        callId: 'call',
+        agentId: 'agent1',
+        agentConfig: { allow: [], ask: [], deny: [], tool_overrides: {} } as unknown as AgentConfig,
+        toolName: 'gmail/send_email',
+        args,
+        meta: { policyAsk: true, downstreamSessionId: 's1' },
+        deps: {
+          registry: { toolTier: () => 'destructive' } as any,
+          allowlist: {} as any,
+          hitlEngine: engine,
+          hitlBatcher: { add: vi.fn() } as any,
+          auditLogger: { log: vi.fn() } as any,
+          securityConfig: { blocked_hosts: [], allowed_local: [] },
+        },
+        startedAt: Date.now(),
+      };
+    }
+
+    it('approve once plus the exact retry runs a destructive call exactly once, despite a provider grant', async () => {
+      const engine = makeEngine({ defaultMode: 'async' });
+      engine.createOperatorGrant({
+        agentId: 'agent1',
+        scope: { kind: 'provider', provider: 'gmail' },
+      });
+      const next = vi.fn().mockResolvedValue(okResponse);
+      const gate = hitlGateMiddleware();
+      const args = { to: 'a@example.com', body: 'hi' };
+
+      // The provider grant does not let it through: it is held for a decision.
+      const first = await gate(makeCtx(engine, args), next);
+      expect(first.text).toMatch(/^Approval pending/);
+      expect(engine.getPending()).toHaveLength(1);
+
+      engine.approve(engine.getPending()[0].id);
+
+      // A call with different arguments is not covered by the one-time pass.
+      const other = await gate(makeCtx(engine, { ...args, body: 'something else' }), next);
+      expect(other.text).toMatch(/^Approval pending/);
+      expect(next).not.toHaveBeenCalled();
+
+      // The exact retry runs once...
+      await expect(gate(makeCtx(engine, args), next)).resolves.toBe(okResponse);
+      expect(next).toHaveBeenCalledTimes(1);
+
+      // ...and a second identical call asks again.
+      const again = await gate(makeCtx(engine, args), next);
+      expect(again.text).toMatch(/^Approval pending/);
+      expect(next).toHaveBeenCalledTimes(1);
+    });
+
+    it('a held (sync) destructive call runs once when approved once', async () => {
+      const engine = makeEngine();
+      engine.createOperatorGrant({
+        agentId: 'agent1',
+        scope: { kind: 'tool', tool: 'gmail/send_email' },
+      });
+      const next = vi.fn().mockResolvedValue(okResponse);
+      const held = hitlGateMiddleware()(makeCtx(engine, { to: 'a@example.com' }), next);
+      await vi.waitFor(() => expect(engine.getPending()).toHaveLength(1));
+      expect(next).not.toHaveBeenCalled();
+      engine.approve(engine.getPending()[0].id);
+      await expect(held).resolves.toBe(okResponse);
+      expect(next).toHaveBeenCalledTimes(1);
+    });
+  });
+});
