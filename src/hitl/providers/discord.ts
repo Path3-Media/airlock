@@ -54,14 +54,23 @@ export class DiscordHitlProvider implements HitlProvider {
   /** Requests notified and not yet resolved: their kind, and the DMs sent for each. */
   private readonly pending = new Map<
     string,
-    { kind: HitlNotification['kind']; messages: DiscordMessageRef[] }
+    {
+      kind: HitlNotification['kind'];
+      messages: DiscordMessageRef[];
+      /** The sent messages and the embeds they carry, to edit when the request resolves. */
+      sent: SentDm[];
+      /** Set synchronously by the first press, so a second press cannot also reach the engine. */
+      deciding: boolean;
+    }
   >();
   /** Requests notified while the bot was not connected; sent once it is. */
   private readonly queued = new Map<string, HitlNotification>();
 
   constructor(
     private config: DiscordConfig,
-    private approvalApi: ApprovalApi
+    private approvalApi: ApprovalApi,
+    /** The clock for the time in an outcome footer; injectable for tests. */
+    private now: () => Date = () => new Date()
   ) {
     this.approvers = new Set(config.approver_ids);
   }
@@ -100,7 +109,12 @@ export class DiscordHitlProvider implements HitlProvider {
   async notify(requests: HitlNotification[]): Promise<void> {
     for (const request of requests) {
       if (!this.pending.has(request.id)) {
-        this.pending.set(request.id, { kind: request.kind, messages: [] });
+        this.pending.set(request.id, {
+          kind: request.kind,
+          messages: [],
+          sent: [],
+          deciding: false,
+        });
       }
       if (!this.ready) {
         this.queued.set(request.id, request);
@@ -110,17 +124,35 @@ export class DiscordHitlProvider implements HitlProvider {
     }
   }
 
-  updateApprovalStatus(status: {
+  async updateApprovalStatus(status: {
     id: string;
     code: string;
     result: 'approved' | 'denied' | 'timeout' | 'cancelled';
     badgeCount: number;
   }): Promise<void> {
     this.queued.delete(status.id);
-    // The DMs sent for this request (this.pending.get(status.id)?.messages) are where a follow-up
-    // can show the outcome; for now they are just forgotten.
+    const entry = this.pending.get(status.id);
     this.pending.delete(status.id);
-    return Promise.resolve();
+    if (!entry) return;
+    const footer = outcomeFooter(status.result, this.now());
+    // One failed edit (message deleted, DM closed) must not stop the others.
+    await Promise.all(
+      entry.sent.map(async (dm) => {
+        try {
+          const embed = embedFrom(this.djs, dm.embed).setFooter({ text: footer });
+          await dm.message.edit({
+            embeds: [embed],
+            components: [],
+            allowedMentions: NO_MENTIONS,
+          });
+        } catch (err) {
+          log.warn(
+            { err: errorMessage(err), approvalId: status.id },
+            'Failed to show the outcome on a Discord approval DM'
+          );
+        }
+      })
+    );
   }
 
   async stop(): Promise<void> {
@@ -170,12 +202,13 @@ export class DiscordHitlProvider implements HitlProvider {
     const client = this.client;
     if (!djs || !client) return;
     for (const userId of this.approvers) {
-      const message = await this.sendOne(djs, client, userId, request);
-      // Undefined when resolved while the DM was being sent: nothing left to track.
-      if (message) {
-        this.pending
-          .get(request.id)
-          ?.messages.push({ userId, channelId: message.channelId, messageId: message.id });
+      const sent = await this.sendOne(djs, client, userId, request);
+      const entry = this.pending.get(request.id);
+      // No entry when resolved while the DM was being sent: nothing left to track.
+      if (sent && entry) {
+        const { message, embed } = sent;
+        entry.messages.push({ userId, channelId: message.channelId, messageId: message.id });
+        entry.sent.push({ message, embed });
       }
     }
   }
@@ -186,9 +219,10 @@ export class DiscordHitlProvider implements HitlProvider {
     client: DiscordJs.Client,
     userId: string,
     request: HitlNotification
-  ): Promise<{ id: string; channelId: string } | undefined> {
+  ): Promise<{ message: SentMessage; embed: Record<string, unknown> } | undefined> {
     try {
-      return await client.users.send(userId, buildMessage(djs, request));
+      const payload = buildMessage(djs, request);
+      return { message: await client.users.send(userId, payload), embed: embedJson(payload) };
     } catch (err) {
       log.warn(
         { err: errorMessage(err), approvalId: request.id, userId },
@@ -196,7 +230,8 @@ export class DiscordHitlProvider implements HitlProvider {
       );
     }
     try {
-      return await client.users.send(userId, buildMessage(djs, request, { minimal: true }));
+      const payload = buildMessage(djs, request, { minimal: true });
+      return { message: await client.users.send(userId, payload), embed: embedJson(payload) };
     } catch (err) {
       log.error(
         { err: errorMessage(err), approvalId: request.id, userId },
@@ -223,10 +258,12 @@ export class DiscordHitlProvider implements HitlProvider {
       return;
     }
 
+    // Decided, expired, cancelled, or unknown (after a restart): the press is stale. A press that
+    // arrives while another is being decided is stale too.
     const pending = this.pending.get(id);
-    if (!pending) {
-      log.info({ userId, approvalId: id, action }, 'Discord press on a request no longer pending');
-      await this.replyEphemeral(interaction, 'This request is no longer pending.');
+    if (!pending || pending.deciding) {
+      log.info({ userId, approvalId: id, action }, 'Discord press on a request already decided');
+      await this.replyEphemeral(interaction, 'Already decided.');
       return;
     }
 
@@ -237,12 +274,19 @@ export class DiscordHitlProvider implements HitlProvider {
       return;
     }
 
-    if (action === 'approve') {
-      log.info({ approvalId: id, userId }, 'Approve via Discord');
-      this.approvalApi.approve(id);
-    } else {
-      log.info({ approvalId: id, userId }, 'Deny via Discord');
-      this.approvalApi.deny(id, `Denied via Discord by user ${userId}`);
+    // Marked before anything is awaited: a second press now sees it.
+    pending.deciding = true;
+    try {
+      if (action === 'approve') {
+        log.info({ approvalId: id, userId }, 'Approve via Discord');
+        this.approvalApi.approve(id);
+      } else {
+        log.info({ approvalId: id, userId }, 'Deny via Discord');
+        this.approvalApi.deny(id, `Denied via Discord by user ${userId}`);
+      }
+    } catch (err) {
+      pending.deciding = false;
+      throw err;
     }
     await this.replyEphemeral(interaction, action === 'approve' ? 'Approved.' : 'Denied.');
   }
@@ -263,6 +307,37 @@ export class DiscordHitlProvider implements HitlProvider {
       log.warn({ err: errorMessage(err) }, 'Failed to reply to a Discord interaction');
     }
   }
+}
+
+/** A DM the bot sent: what is needed to edit it. */
+type SentMessage = Awaited<ReturnType<DiscordJs.Client['users']['send']>>;
+interface SentDm {
+  message: SentMessage;
+  embed: Record<string, unknown>;
+}
+
+function embedJson(payload: DiscordJs.MessageCreateOptions): Record<string, unknown> {
+  const first = payload.embeds?.[0] as { toJSON(): Record<string, unknown> } | undefined;
+  return first?.toJSON() ?? {};
+}
+
+function embedFrom(
+  djs: DiscordModule | undefined,
+  data: Record<string, unknown>
+): DiscordJs.EmbedBuilder {
+  if (!djs) throw new Error('Discord is not initialised');
+  return new djs.EmbedBuilder(data as DiscordJs.APIEmbed);
+}
+
+const OUTCOME_LABEL = { approved: 'Approved', denied: 'Denied' } as const;
+
+/** `Approved 14:05` / `Denied 14:05` (24-hour, local time), `Expired`, or `Cancelled`. */
+function outcomeFooter(result: 'approved' | 'denied' | 'timeout' | 'cancelled', at: Date): string {
+  if (result === 'timeout') return 'Expired';
+  if (result === 'cancelled') return 'Cancelled';
+  const hh = String(at.getHours()).padStart(2, '0');
+  const mm = String(at.getMinutes()).padStart(2, '0');
+  return `${OUTCOME_LABEL[result]} ${hh}:${mm}`;
 }
 
 function errorMessage(err: unknown): string {

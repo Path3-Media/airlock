@@ -17,6 +17,8 @@ interface SentMessage {
 interface FakeClientShape extends EventEmitter {
   options: Record<string, unknown>;
   sent: SentMessage[];
+  edits: Array<{ messageId: string; payload: Record<string, unknown> }>;
+  failEditFor: Set<string>;
   login: ReturnType<typeof vi.fn>;
   destroy: ReturnType<typeof vi.fn>;
   users: { send: ReturnType<typeof vi.fn> };
@@ -27,12 +29,23 @@ vi.mock('discord.js', async (importOriginal) => {
   const { EventEmitter: Emitter } = await import('node:events');
   class FakeClient extends Emitter {
     sent: SentMessage[] = [];
+    edits: Array<{ messageId: string; payload: Record<string, unknown> }> = [];
+    failEditFor = new Set<string>();
     login = vi.fn((_token: string) => h.login());
     destroy = vi.fn(() => Promise.resolve());
     users = {
       send: vi.fn((userId: string, payload: Record<string, unknown>) => {
         this.sent.push({ userId, payload });
-        return Promise.resolve({ id: `msg-${this.sent.length}`, channelId: `dm-${userId}` });
+        const id = `msg-${this.sent.length}`;
+        return Promise.resolve({
+          id,
+          channelId: `dm-${userId}`,
+          edit: (edit: Record<string, unknown>) => {
+            if (this.failEditFor.has(id)) return Promise.reject(new Error('Unknown Message'));
+            this.edits.push({ messageId: id, payload: edit });
+            return Promise.resolve();
+          },
+        });
       }),
     };
     constructor(public options: Record<string, unknown>) {
@@ -94,8 +107,8 @@ async function flush(): Promise<void> {
   for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
 }
 
-async function started(api = makeApi()) {
-  const provider = new DiscordHitlProvider({ bot_token: TOKEN, approver_ids: APPROVERS }, api);
+async function started(api = makeApi(), now?: () => Date) {
+  const provider = new DiscordHitlProvider({ bot_token: TOKEN, approver_ids: APPROVERS }, api, now);
   await provider.init();
   const client = h.clients.at(-1)!;
   client.emit(Events.ClientReady, client);
@@ -299,6 +312,116 @@ describe('DiscordHitlProvider', () => {
         expect.objectContaining({ flags: MessageFlags.Ephemeral })
       );
     }
+  });
+
+  it('edits the DM on every outcome', async () => {
+    const at = new Date(2026, 11, 17, 9, 5);
+    const cases = [
+      ['approved', 'Approved 09:05'],
+      ['denied', 'Denied 09:05'],
+      ['timeout', 'Expired'],
+      ['cancelled', 'Cancelled'],
+    ] as const;
+    for (const [result, footer] of cases) {
+      const { provider, client } = await started(makeApi(), () => at);
+      await provider.notify([makeNotification()]);
+      const original = render(client.sent[0].payload);
+      await provider.updateApprovalStatus({ id: 'req-1', code: CODE, result, badgeCount: 0 });
+
+      expect(client.edits.map((e) => e.messageId)).toEqual(['msg-1', 'msg-2']);
+      for (const edit of client.edits) {
+        const out = render(edit.payload);
+        expect(out.footer).toBe(footer);
+        expect(out.customIds).toEqual([]);
+        expect(edit.payload['components']).toEqual([]);
+        expect(out.allowedMentions).toEqual({ parse: [] });
+        expect(out.title).toBe(original.title);
+        expect(out.description).toBe(original.description);
+        expect(out.fields).toEqual(original.fields);
+      }
+    }
+  });
+
+  it('edits the plan DM with the outcome too', async () => {
+    const { provider, client } = await started(makeApi(), () => new Date(2026, 11, 17, 14, 30));
+    await provider.notify([
+      makeNotification({ id: 'plan-1', kind: 'plan', plan: [{ tool: 't', args: {} }] }),
+    ]);
+    await provider.updateApprovalStatus({
+      id: 'plan-1',
+      code: CODE,
+      result: 'approved',
+      badgeCount: 0,
+    });
+    expect(client.edits.map((e) => render(e.payload).footer)).toEqual([
+      'Approved 14:30',
+      'Approved 14:30',
+    ]);
+  });
+
+  it('a failed edit is logged and does not stop the other edits', async () => {
+    const { provider, client } = await started();
+    await provider.notify([makeNotification()]);
+    client.failEditFor.add('msg-1');
+    await expect(
+      provider.updateApprovalStatus({ id: 'req-1', code: CODE, result: 'timeout', badgeCount: 0 })
+    ).resolves.toBeUndefined();
+    expect(client.edits.map((e) => e.messageId)).toEqual(['msg-2']);
+    expect(h.logged.some((l) => l.level === 'warn')).toBe(true);
+  });
+
+  it('press on a decided request replies already decided', async () => {
+    const { provider, client, api } = await started();
+    await provider.notify([makeNotification()]);
+    await provider.updateApprovalStatus({
+      id: 'req-1',
+      code: CODE,
+      result: 'approved',
+      badgeCount: 0,
+    });
+
+    const late = press(client, APPROVERS[0], 'airlock:deny:req-1');
+    const nonApprover = press(client, '999999999999999999', 'airlock:deny:req-1');
+    await flush();
+    expect(late.reply).toHaveBeenCalledWith({
+      content: 'Already decided.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+    expect(nonApprover.reply).toHaveBeenCalledWith(
+      expect.objectContaining({ content: 'Not allowed.' })
+    );
+    expect(api.approve).not.toHaveBeenCalled();
+    expect(api.deny).not.toHaveBeenCalled();
+  });
+
+  it('two quick presses reach the engine once; the second is already decided', async () => {
+    const { provider, client, api } = await started();
+    await provider.notify([makeNotification()]);
+
+    const first = press(client, APPROVERS[0], 'airlock:approve:req-1');
+    const second = press(client, APPROVERS[1], 'airlock:deny:req-1');
+    await flush();
+    expect(api.approve).toHaveBeenCalledTimes(1);
+    expect(api.deny).not.toHaveBeenCalled();
+    expect(first.reply).toHaveBeenCalledWith(expect.objectContaining({ content: 'Approved.' }));
+    expect(second.reply).toHaveBeenCalledWith(
+      expect.objectContaining({ content: 'Already decided.' })
+    );
+  });
+
+  it('press on a re-sent message after restart resolves the same request', async () => {
+    const first = await started();
+    await first.provider.notify([makeNotification()]);
+    const oldId = render(first.client.sent[0].payload).customIds[0];
+    await first.provider.stop();
+
+    // A restart: recoverPending re-notifies the still-pending request on a new instance.
+    const second = await started();
+    await second.provider.notify([makeNotification()]);
+    press(second.client, APPROVERS[0], oldId);
+    await flush();
+    expect(second.api.approve).toHaveBeenCalledWith('req-1');
   });
 
   it('ignores buttons that are not Airlock approvals', async () => {
