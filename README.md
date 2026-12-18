@@ -1,3 +1,11 @@
+# Carried changes (Path3-Media)
+
+This is Path3-Media's fork of airlock-dev/airlock. Every change it carries beyond upstream is listed here.
+
+| Change | Why it stays here | Upstream PR |
+| --- | --- | --- |
+| `.github/workflows/path3-image.yml` | publishes Path3-Media's image; only this fork needs it | not offered |
+
 # Airlock
 
 [![CI](https://github.com/airlock-dev/airlock/actions/workflows/ci.yml/badge.svg)](https://github.com/airlock-dev/airlock/actions/workflows/ci.yml)
