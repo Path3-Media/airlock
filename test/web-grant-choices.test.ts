@@ -24,9 +24,7 @@ describe('web buildGrantChoices()', () => {
     expect(ids).toEqual(['tool-15m', 'tool-1h', 'tier-write', 'provider-1h', 'always']);
   });
 
-  it('offers no time-limited grant for a destructive call', () => {
-    const choices = buildGrantChoices(pending({ tier: 'destructive' }));
-    expect(choices.map((c) => c.id)).toEqual(['always']);
-    expect(choices.some((c) => c.options.grantScope !== undefined)).toBe(false);
+  it('offers neither a time-limited grant nor Always allow for a destructive call', () => {
+    expect(buildGrantChoices(pending({ tier: 'destructive' }))).toEqual([]);
   });
 });
