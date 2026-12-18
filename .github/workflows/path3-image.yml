@@ -47,6 +47,9 @@ jobs:
           tags: ghcr.io/path3-media/airlock:${{ github.ref_name }}
           labels: |
             org.opencontainers.image.source=https://github.com/Path3-Media/airlock
+          # The label sits on each platform's image; the multi-arch index needs its own annotation.
+          annotations: |
+            index:org.opencontainers.image.source=https://github.com/Path3-Media/airlock
       - name: Print digest
         run: |
           echo "ghcr.io/path3-media/airlock@${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
