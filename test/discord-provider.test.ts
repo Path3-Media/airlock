@@ -119,6 +119,7 @@ async function started(api = makeApi(), now?: () => Date) {
 interface Rendered {
   title: string;
   footer: string;
+  timestamp: string | undefined;
   description: string;
   fields: Array<{ name: string; value: string }>;
   customIds: string[];
@@ -144,6 +145,7 @@ function render(payload: Record<string, unknown>): Rendered {
   return {
     title: String(embed['title'] ?? ''),
     footer: String((embed['footer'] as { text?: string } | undefined)?.text ?? ''),
+    timestamp: embed['timestamp'] as string | undefined,
     description: String(embed['description'] ?? ''),
     fields: (embed['fields'] as Array<{ name: string; value: string }>) ?? [],
     customIds,
@@ -317,8 +319,8 @@ describe('DiscordHitlProvider', () => {
   it('edits the DM on every outcome', async () => {
     const at = new Date(2026, 11, 17, 9, 5);
     const cases = [
-      ['approved', 'Approved 09:05'],
-      ['denied', 'Denied 09:05'],
+      ['approved', 'Approved'],
+      ['denied', 'Denied'],
       ['timeout', 'Expired'],
       ['cancelled', 'Cancelled'],
     ] as const;
@@ -353,10 +355,25 @@ describe('DiscordHitlProvider', () => {
       result: 'approved',
       badgeCount: 0,
     });
-    expect(client.edits.map((e) => render(e.payload).footer)).toEqual([
-      'Approved 14:30',
-      'Approved 14:30',
-    ]);
+    expect(client.edits.map((e) => render(e.payload).footer)).toEqual(['Approved', 'Approved']);
+  });
+
+  it("the outcome DM carries the decision time as its timestamp, shown in the reader's time zone", async () => {
+    const at = new Date(Date.UTC(2026, 11, 20, 17, 56));
+    const { provider, client } = await started(makeApi(), () => at);
+    await provider.notify([makeNotification()]);
+    expect(render(client.sent[0].payload).timestamp).toBeUndefined();
+    await provider.updateApprovalStatus({
+      id: 'req-1',
+      code: CODE,
+      result: 'approved',
+      badgeCount: 0,
+    });
+    for (const edit of client.edits) {
+      const out = render(edit.payload);
+      expect(out.timestamp).toBe(at.toISOString());
+      expect(out.footer).toBe('Approved');
+    }
   });
 
   it('a failed edit is logged and does not stop the other edits', async () => {

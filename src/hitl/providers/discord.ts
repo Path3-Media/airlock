@@ -134,12 +134,15 @@ export class DiscordHitlProvider implements HitlProvider {
     const entry = this.pending.get(status.id);
     this.pending.delete(status.id);
     if (!entry) return;
-    const footer = outcomeFooter(status.result, this.now());
+    const footer = outcomeFooter(status.result);
+    const at = this.now();
     // One failed edit (message deleted, DM closed) must not stop the others.
     await Promise.all(
       entry.sent.map(async (dm) => {
         try {
-          const embed = embedFrom(this.djs, dm.embed).setFooter({ text: footer });
+          // The decision time goes in the embed's timestamp, which Discord shows next to the
+          // footer in each reader's own time zone; the gateway's clock may be UTC.
+          const embed = embedFrom(this.djs, dm.embed).setFooter({ text: footer }).setTimestamp(at);
           await dm.message.edit({
             embeds: [embed],
             components: [],
@@ -331,13 +334,11 @@ function embedFrom(
 
 const OUTCOME_LABEL = { approved: 'Approved', denied: 'Denied' } as const;
 
-/** `Approved 14:05` / `Denied 14:05` (24-hour, local time), `Expired`, or `Cancelled`. */
-function outcomeFooter(result: 'approved' | 'denied' | 'timeout' | 'cancelled', at: Date): string {
+/** `Approved`, `Denied`, `Expired` or `Cancelled`; the time is the embed's timestamp. */
+function outcomeFooter(result: 'approved' | 'denied' | 'timeout' | 'cancelled'): string {
   if (result === 'timeout') return 'Expired';
   if (result === 'cancelled') return 'Cancelled';
-  const hh = String(at.getHours()).padStart(2, '0');
-  const mm = String(at.getMinutes()).padStart(2, '0');
-  return `${OUTCOME_LABEL[result]} ${hh}:${mm}`;
+  return OUTCOME_LABEL[result];
 }
 
 function errorMessage(err: unknown): string {
