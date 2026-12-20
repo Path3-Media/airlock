@@ -262,11 +262,15 @@ export class DiscordHitlProvider implements HitlProvider {
     }
 
     // Decided, expired, cancelled, or unknown (after a restart): the press is stale. A press that
-    // arrives while another is being decided is stale too.
+    // arrives while another is being decided is stale too. After a restart the request may still
+    // be pending: the engine sends it again as a new DM, so the reply points there.
     const pending = this.pending.get(id);
     if (!pending || pending.deciding) {
-      log.info({ userId, approvalId: id, action }, 'Discord press on a request already decided');
-      await this.replyEphemeral(interaction, 'Already decided.');
+      log.info(
+        { userId, approvalId: id, action },
+        'Discord press on an out-of-date message (request decided, or unknown after a restart)'
+      );
+      await this.replyEphemeral(interaction, STALE_PRESS_REPLY);
       return;
     }
 
@@ -331,6 +335,9 @@ function embedFrom(
   if (!djs) throw new Error('Discord is not initialised');
   return new djs.EmbedBuilder(data as DiscordJs.APIEmbed);
 }
+
+const STALE_PRESS_REPLY =
+  'This message is out of date. Use the newest message for this request, or the Airlock dashboard.';
 
 const OUTCOME_LABEL = { approved: 'Approved', denied: 'Denied' } as const;
 

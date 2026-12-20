@@ -116,6 +116,9 @@ async function started(api = makeApi(), now?: () => Date) {
   return { provider, client, api };
 }
 
+const STALE =
+  'This message is out of date. Use the newest message for this request, or the Airlock dashboard.';
+
 interface Rendered {
   title: string;
   footer: string;
@@ -311,7 +314,7 @@ describe('DiscordHitlProvider', () => {
     expect(api.deny).not.toHaveBeenCalled();
     for (const i of [decided, unknown]) {
       expect(i.reply).toHaveBeenCalledWith(
-        expect.objectContaining({ flags: MessageFlags.Ephemeral })
+        expect.objectContaining({ content: STALE, flags: MessageFlags.Ephemeral })
       );
     }
   });
@@ -387,7 +390,7 @@ describe('DiscordHitlProvider', () => {
     expect(h.logged.some((l) => l.level === 'warn')).toBe(true);
   });
 
-  it('press on a decided request replies already decided', async () => {
+  it('press on a decided request says the message is out of date', async () => {
     const { provider, client, api } = await started();
     await provider.notify([makeNotification()]);
     await provider.updateApprovalStatus({
@@ -401,7 +404,7 @@ describe('DiscordHitlProvider', () => {
     const nonApprover = press(client, '999999999999999999', 'airlock:deny:req-1');
     await flush();
     expect(late.reply).toHaveBeenCalledWith({
-      content: 'Already decided.',
+      content: STALE,
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     });
@@ -412,7 +415,7 @@ describe('DiscordHitlProvider', () => {
     expect(api.deny).not.toHaveBeenCalled();
   });
 
-  it('two quick presses reach the engine once; the second is already decided', async () => {
+  it('two quick presses reach the engine once; the second is told it is out of date', async () => {
     const { provider, client, api } = await started();
     await provider.notify([makeNotification()]);
 
@@ -422,9 +425,7 @@ describe('DiscordHitlProvider', () => {
     expect(api.approve).toHaveBeenCalledTimes(1);
     expect(api.deny).not.toHaveBeenCalled();
     expect(first.reply).toHaveBeenCalledWith(expect.objectContaining({ content: 'Approved.' }));
-    expect(second.reply).toHaveBeenCalledWith(
-      expect.objectContaining({ content: 'Already decided.' })
-    );
+    expect(second.reply).toHaveBeenCalledWith(expect.objectContaining({ content: STALE }));
   });
 
   it('a press the engine rejects does not lock the request; the next press is decided', async () => {
