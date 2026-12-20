@@ -154,9 +154,15 @@ information only, without buttons, and must be decided on the dashboard.
 
 If Discord is unreachable, Airlock keeps serving: login is retried with backoff (5 seconds,
 doubling to 5 minutes), requests stay pending for your other providers, and requests still
-pending when the bot connects are sent then. A press on a request that was already decided
-replies "This request is no longer pending." Denials are recorded with the approver's Discord
-user id as the reason.
+pending when the bot connects are sent then.
+
+When a request is decided, expires or is cancelled, each DM sent for it is edited: the buttons
+go, the footer says `Approved`, `Denied`, `Expired` or `Cancelled`, and the message carries the
+time of the outcome, which Discord shows in each reader's own time zone. Requests still pending
+when Airlock restarts are sent again as new DMs; the old DMs keep their buttons. A press on a
+button whose request is decided, or on an old DM from before a restart, replies "This message
+is out of date. Use the newest message for this request, or the Airlock dashboard." and changes
+nothing. Denials are recorded with the approver's Discord user id as the reason.
 
 ## Slack webhook
 
