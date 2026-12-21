@@ -116,9 +116,13 @@ async function started(api = makeApi(), now?: () => Date) {
   return { provider, client, api };
 }
 
+const STALE =
+  'This message is out of date. Use the newest message for this request, or the Airlock dashboard.';
+
 interface Rendered {
   title: string;
   footer: string;
+  timestamp: string | undefined;
   description: string;
   fields: Array<{ name: string; value: string }>;
   customIds: string[];
@@ -144,6 +148,7 @@ function render(payload: Record<string, unknown>): Rendered {
   return {
     title: String(embed['title'] ?? ''),
     footer: String((embed['footer'] as { text?: string } | undefined)?.text ?? ''),
+    timestamp: embed['timestamp'] as string | undefined,
     description: String(embed['description'] ?? ''),
     fields: (embed['fields'] as Array<{ name: string; value: string }>) ?? [],
     customIds,
@@ -309,7 +314,7 @@ describe('DiscordHitlProvider', () => {
     expect(api.deny).not.toHaveBeenCalled();
     for (const i of [decided, unknown]) {
       expect(i.reply).toHaveBeenCalledWith(
-        expect.objectContaining({ flags: MessageFlags.Ephemeral })
+        expect.objectContaining({ content: STALE, flags: MessageFlags.Ephemeral })
       );
     }
   });
@@ -317,8 +322,8 @@ describe('DiscordHitlProvider', () => {
   it('edits the DM on every outcome', async () => {
     const at = new Date(2026, 11, 17, 9, 5);
     const cases = [
-      ['approved', 'Approved 09:05'],
-      ['denied', 'Denied 09:05'],
+      ['approved', 'Approved'],
+      ['denied', 'Denied'],
       ['timeout', 'Expired'],
       ['cancelled', 'Cancelled'],
     ] as const;
@@ -353,10 +358,25 @@ describe('DiscordHitlProvider', () => {
       result: 'approved',
       badgeCount: 0,
     });
-    expect(client.edits.map((e) => render(e.payload).footer)).toEqual([
-      'Approved 14:30',
-      'Approved 14:30',
-    ]);
+    expect(client.edits.map((e) => render(e.payload).footer)).toEqual(['Approved', 'Approved']);
+  });
+
+  it("the outcome DM carries the decision time as its timestamp, shown in the reader's time zone", async () => {
+    const at = new Date(Date.UTC(2026, 11, 20, 17, 56));
+    const { provider, client } = await started(makeApi(), () => at);
+    await provider.notify([makeNotification()]);
+    expect(render(client.sent[0].payload).timestamp).toBeUndefined();
+    await provider.updateApprovalStatus({
+      id: 'req-1',
+      code: CODE,
+      result: 'approved',
+      badgeCount: 0,
+    });
+    for (const edit of client.edits) {
+      const out = render(edit.payload);
+      expect(out.timestamp).toBe(at.toISOString());
+      expect(out.footer).toBe('Approved');
+    }
   });
 
   it('a failed edit is logged and does not stop the other edits', async () => {
@@ -370,7 +390,7 @@ describe('DiscordHitlProvider', () => {
     expect(h.logged.some((l) => l.level === 'warn')).toBe(true);
   });
 
-  it('press on a decided request replies already decided', async () => {
+  it('press on a decided request says the message is out of date', async () => {
     const { provider, client, api } = await started();
     await provider.notify([makeNotification()]);
     await provider.updateApprovalStatus({
@@ -384,7 +404,7 @@ describe('DiscordHitlProvider', () => {
     const nonApprover = press(client, '999999999999999999', 'airlock:deny:req-1');
     await flush();
     expect(late.reply).toHaveBeenCalledWith({
-      content: 'Already decided.',
+      content: STALE,
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     });
@@ -395,7 +415,7 @@ describe('DiscordHitlProvider', () => {
     expect(api.deny).not.toHaveBeenCalled();
   });
 
-  it('two quick presses reach the engine once; the second is already decided', async () => {
+  it('two quick presses reach the engine once; the second is told it is out of date', async () => {
     const { provider, client, api } = await started();
     await provider.notify([makeNotification()]);
 
@@ -405,9 +425,7 @@ describe('DiscordHitlProvider', () => {
     expect(api.approve).toHaveBeenCalledTimes(1);
     expect(api.deny).not.toHaveBeenCalled();
     expect(first.reply).toHaveBeenCalledWith(expect.objectContaining({ content: 'Approved.' }));
-    expect(second.reply).toHaveBeenCalledWith(
-      expect.objectContaining({ content: 'Already decided.' })
-    );
+    expect(second.reply).toHaveBeenCalledWith(expect.objectContaining({ content: STALE }));
   });
 
   it('a press the engine rejects does not lock the request; the next press is decided', async () => {

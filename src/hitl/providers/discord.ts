@@ -134,12 +134,15 @@ export class DiscordHitlProvider implements HitlProvider {
     const entry = this.pending.get(status.id);
     this.pending.delete(status.id);
     if (!entry) return;
-    const footer = outcomeFooter(status.result, this.now());
+    const footer = outcomeFooter(status.result);
+    const at = this.now();
     // One failed edit (message deleted, DM closed) must not stop the others.
     await Promise.all(
       entry.sent.map(async (dm) => {
         try {
-          const embed = embedFrom(this.djs, dm.embed).setFooter({ text: footer });
+          // The decision time goes in the embed's timestamp, which Discord shows next to the
+          // footer in each reader's own time zone; the gateway's clock may be UTC.
+          const embed = embedFrom(this.djs, dm.embed).setFooter({ text: footer }).setTimestamp(at);
           await dm.message.edit({
             embeds: [embed],
             components: [],
@@ -259,11 +262,15 @@ export class DiscordHitlProvider implements HitlProvider {
     }
 
     // Decided, expired, cancelled, or unknown (after a restart): the press is stale. A press that
-    // arrives while another is being decided is stale too.
+    // arrives while another is being decided is stale too. After a restart the request may still
+    // be pending: the engine sends it again as a new DM, so the reply points there.
     const pending = this.pending.get(id);
     if (!pending || pending.deciding) {
-      log.info({ userId, approvalId: id, action }, 'Discord press on a request already decided');
-      await this.replyEphemeral(interaction, 'Already decided.');
+      log.info(
+        { userId, approvalId: id, action },
+        'Discord press on an out-of-date message (request decided, or unknown after a restart)'
+      );
+      await this.replyEphemeral(interaction, STALE_PRESS_REPLY);
       return;
     }
 
@@ -329,15 +336,16 @@ function embedFrom(
   return new djs.EmbedBuilder(data as DiscordJs.APIEmbed);
 }
 
+const STALE_PRESS_REPLY =
+  'This message is out of date. Use the newest message for this request, or the Airlock dashboard.';
+
 const OUTCOME_LABEL = { approved: 'Approved', denied: 'Denied' } as const;
 
-/** `Approved 14:05` / `Denied 14:05` (24-hour, local time), `Expired`, or `Cancelled`. */
-function outcomeFooter(result: 'approved' | 'denied' | 'timeout' | 'cancelled', at: Date): string {
+/** `Approved`, `Denied`, `Expired` or `Cancelled`; the time is the embed's timestamp. */
+function outcomeFooter(result: 'approved' | 'denied' | 'timeout' | 'cancelled'): string {
   if (result === 'timeout') return 'Expired';
   if (result === 'cancelled') return 'Cancelled';
-  const hh = String(at.getHours()).padStart(2, '0');
-  const mm = String(at.getMinutes()).padStart(2, '0');
-  return `${OUTCOME_LABEL[result]} ${hh}:${mm}`;
+  return OUTCOME_LABEL[result];
 }
 
 function errorMessage(err: unknown): string {
